@@ -1,7 +1,7 @@
 const J=(x,s=200,h={})=>new Response(JSON.stringify(x),{status:s,headers:Object.assign({"content-type":"application/json","cache-control":"no-store"},h)});
 const id=()=>crypto.randomUUID(),te=new TextEncoder(),hex=b=>Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,"0")).join("");
 const H=async x=>hex(await crypto.subtle.digest("SHA-256",te.encode(x))),R=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/[+/=]/g,"z"),V=(x,n)=>String(x||"").trim().slice(0,n);
-const P=async(p,s)=>{let k=await crypto.subtle.importKey("raw",te.encode(p),"PBKDF2",false,["deriveBits"]);return hex(await crypto.subtle.deriveBits({name:"PBKDF2",salt:te.encode(s),iterations:150000,hash:"SHA-256"},k,256));};
+const P=async(p,s)=>{let k=await crypto.subtle.importKey("raw",te.encode(p),"PBKDF2",false,["deriveBits"]);return hex(await crypto.subtle.deriveBits({name:"PBKDF2",salt:te.encode(s),iterations:100000,hash:"SHA-256"},k,256));};
 const token=r=>((r.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("gasmp_session="))||"").slice(14);
 async function me(r,e){let t=token(r);return t?await e.DB.prepare("SELECT u.id,u.email,u.username,u.minecraft_name,u.role,u.points,u.wins,u.losses,p.display_name,p.avatar_url,p.bio,p.accent,p.discord_tag,p.age_range,p.gender,p.onboarding_complete FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?").bind(await H(t),Math.floor(Date.now()/1000)).first():null;}
 async function api(r,e){let p=new URL(r.url).pathname,m=r.method,b=async()=>{try{return await r.json()}catch{return {}}};
@@ -18,10 +18,8 @@ stage="generate-user-id";
 uid=id();
 stage="generate-password-salt";
 let salt=R();
-stage="hash-password-import-key";
-let passwordKey=await crypto.subtle.importKey("raw",te.encode(password),"PBKDF2",false,["deriveBits"]);
-stage="hash-password-derive-bits";
-let ph=hex(await crypto.subtle.deriveBits({name:"PBKDF2",salt:te.encode(salt),iterations:150000,hash:"SHA-256"},passwordKey,256));
+stage="hash-password";
+let ph=await P(password,salt);
 stage="generate-session-token";
 let session=R(),expires=Math.floor(Date.now()/1000)+2592000;
 stage="insert-user";
