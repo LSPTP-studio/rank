@@ -11,7 +11,7 @@ if(p==="/api/register"&&m==="POST"){
 let uid=null,stage="parse";
 try{
 let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");
-if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
+if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
 stage="check-existing-account";
 if(await e.DB.prepare("SELECT id FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(email,username).first())return J({error:"Email or username already exists."},409);
 stage="generate-credentials";
