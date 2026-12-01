@@ -8,22 +8,30 @@ async function api(r,e){let p=new URL(r.url).pathname,m=r.method,b=async()=>{try
 if(p==="/api/health")return J({ok:true,service:"GASMP Arena"});
 if(p==="/api/ranks"&&m==="GET"){let a=await e.DB.prepare("SELECT code,label,sort_order,divisions,stars_per_division,badge_color FROM rank_tiers ORDER BY sort_order").all(),s=await e.DB.prepare("SELECT id,name,starts_at,ends_at,status FROM seasons WHERE status='ACTIVE' LIMIT 1").first();return J({ranks:a.results,season:s});}
 if(p==="/api/register"&&m==="POST"){
-let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");
-if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
-if(await e.DB.prepare("SELECT id FROM users WHERE email=? OR username=?").bind(email,username).first())return J({error:"Email or username already exists."},409);
-let uid=id(),salt=R(),ph=await P(password,salt),session=R(),expires=Math.floor(Date.now()/1000)+2592000;
+let uid=null,stage="parse";
 try{
+let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");
+if(!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
+stage="check-existing-account";
+if(await e.DB.prepare("SELECT id FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(email,username).first())return J({error:"Email or username already exists."},409);
+stage="generate-credentials";
+uid=id();let salt=R(),ph=await P(password,salt),session=R(),expires=Math.floor(Date.now()/1000)+2592000;
+stage="insert-user";
 await e.DB.prepare("INSERT INTO users(id,email,username,password_hash,salt) VALUES(?,?,?,?,?)").bind(uid,email,username,ph,salt).run();
+stage="insert-profile";
 await e.DB.prepare("INSERT INTO profiles(user_id,display_name) VALUES(?,?)").bind(uid,username).run();
+stage="create-wallet";
 await e.DB.prepare("INSERT OR IGNORE INTO wallets(user_id,balance) VALUES(?,0)").bind(uid).run();
+stage="assign-initial-rank";
 let tier=await e.DB.prepare("SELECT id FROM rank_tiers ORDER BY sort_order LIMIT 1").first();
 if(tier)await e.DB.prepare("INSERT OR IGNORE INTO player_ranks(user_id,tier_id,division,stars,season_id) VALUES(?,?,1,0,(SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1))").bind(uid,tier.id).run();
+stage="create-session";
 await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(session),uid,expires).run();
 return J({ok:true},201,{"set-cookie":"gasmp_session="+session+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});
 }catch(err){
-console.error("GASMP registration failed",err);
-try{await e.DB.prepare("DELETE FROM users WHERE id=?").bind(uid).run()}catch(cleanupError){console.error("GASMP registration cleanup failed",cleanupError)}
-return J({error:"Account creation failed while saving your player record. Please try again."},500);
+console.error("GASMP registration failed at "+stage,err);
+if(uid){try{await e.DB.prepare("DELETE FROM users WHERE id=?").bind(uid).run()}catch(cleanupError){console.error("GASMP registration cleanup failed",cleanupError)}}
+return J({error:"Account creation failed.",code:"REGISTER_"+stage.toUpperCase().replace(/[^A-Z0-9]+/g,"_")},500);
 }
 }
 if(p==="/api/login"&&m==="POST"){let x=await b(),l=V(x.login,160),u=await e.DB.prepare("SELECT * FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(l,l).first();if(!u||await P(String(x.password||""),u.salt)!==u.password_hash)return J({error:"Incorrect login or password."},401);let t=R();await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(t),u.id,Math.floor(Date.now()/1000)+2592000).run();return J({ok:true},200,{"set-cookie":"gasmp_session="+t+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});}
@@ -74,4 +82,4 @@ function setupScreen(){pg="setup";document.querySelector(".top").classList.add("
 async function saveSetup(ev){ev.preventDefault();let data=Object.fromEntries(new FormData(ev.currentTarget).entries()),btn=ev.currentTarget.querySelector("button");btn.disabled=true;btn.textContent="Saving profile…";try{await req("/setup","POST",data);await init();nav("home");say("Player profile saved.")}catch(e){say(e.message);btn.disabled=false;btn.textContent="Save profile & enter Arena →"}}
 async function logout(){await req("/logout","POST",{});me=null;rank=null;account();auth()}$("#tabLogin")?.addEventListener("click",()=>authMode("login"));$("#tabRegister")?.addEventListener("click",()=>authMode("register"));authMode("login");init();
 </script></body></html>`;
-export default {async fetch(request,env){try{let u=new URL(request.url);if(u.pathname.startsWith("/api/"))return await api(request,env);if(request.method!=="GET")return new Response("Method not allowed",{status:405});return new Response(html,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"strict-origin-when-cross-origin","content-security-policy":"default-src 'self'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'"}});}catch(e){return J({error:"Internal server error."},500);}}};
+export default {async fetch(request,env){try{let u=new URL(request.url);if(u.pathname.startsWith("/api/"))return await api(request,env);if(request.method!=="GET")return new Response("Method not allowed",{status:405});return new Response(html,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","referrer-policy":"strict-origin-when-cross-origin","content-security-policy":"default-src 'self'; script-src 'unsafe-inline' 'self'; style-src 'unsafe-inline' 'self'; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'"}});}catch(e){console.error("GASMP Worker request failed",e);return J({error:"Internal server error."},500);}}};
