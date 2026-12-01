@@ -1,15 +1,35 @@
-# GASMP Rank Platform
+# GASMP Arena
 
-A dedicated Cloudflare Pages + D1 application for GASMP competitive PvP ranks, player profiles, match rooms, community features, points and staff administration.
+Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
-## Infrastructure
-- Cloudflare Pages project: `rank-gasmp`
-- D1 binding: `DB`
-- D1 database: `rank-gasmp-db`
-- R2 uploads: pending bucket provisioning (enable R2 in Cloudflare first)
+## Production deployment
 
-## Deployment status
-Source initialization is underway. This repository is not yet connected to Pages or deployed.
+- Project: `rank-gasmp`
+- Pages URL: https://rank-gasmp.pages.dev
+- Latest verified deployment: https://c505df27.rank-gasmp.pages.dev
+- Source: https://github.com/LSPTP-studio/rank
+- D1 database binding: `DB` → `rank-gasmp-db`
 
-## Security
-Never commit secrets, API tokens, email provider keys, or bootstrap credentials. Configure these as Cloudflare Pages environment variables/secrets.
+## Current implementation
+
+- Responsive dark UI with home dashboard, competitive ladder, leaderboard, match rooms, community feed, profile editor and staff review view.
+- Email/username + password registration and login using PBKDF2-SHA-256 password derivation, hashed opaque session tokens and HttpOnly/Secure/SameSite cookies.
+- D1-backed player profiles, rank ladder, seasons, wallets, points ledger, match rooms, match participants, match results, social posts, reactions, comments, friendships, reports, notifications and staff queues.
+- Match rooms require a named opponent and notify staff automatically.
+- Only match participants can submit results. Staff must approve before rank stars and points are awarded.
+- Points awards update the wallet and ledger balance.
+- Staff APIs include match review, Discord change-request review, report resolution and owner-only role changes.
+
+## Setup still required
+
+- Enable Cloudflare R2 and create a bucket before enabling avatar, image or video uploads.
+- Configure an email delivery provider before enabling email verification and password reset.
+- Promote the first trusted account to `owner` through the secured D1 admin workflow before staff can use the staff dashboard. Do not make public registration auto-promote to owner.
+- The current Pages deployment is uploaded directly. Git-based auto-deploy connection could not be completed because Cloudflare reported an internal Pages Git installation error. Deployments can still be made directly from this repository.
+- Configure a custom domain if desired.
+
+## Security / operational notes
+
+- Never commit credentials or API tokens.
+- The current UI and API are an initial live implementation, not a completed production moderation, messaging, shop-fulfilment or media pipeline.
+- Test with non-sensitive accounts before public launch. Review and extend rate limiting, anti-abuse controls, evidence handling, audit logging and data retention before opening registration widely.
