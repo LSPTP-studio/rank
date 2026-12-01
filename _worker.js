@@ -14,8 +14,14 @@ let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),pas
 if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
 stage="check-existing-account";
 if(await e.DB.prepare("SELECT id FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(email,username).first())return J({error:"Email or username already exists."},409);
-stage="generate-credentials";
-uid=id();let salt=R(),ph=await P(password,salt),session=R(),expires=Math.floor(Date.now()/1000)+2592000;
+stage="generate-user-id";
+uid=id();
+stage="generate-password-salt";
+let salt=R();
+stage="hash-password";
+let ph=await P(password,salt);
+stage="generate-session-token";
+let session=R(),expires=Math.floor(Date.now()/1000)+2592000;
 stage="insert-user";
 await e.DB.prepare("INSERT INTO users(id,email,username,password_hash,salt) VALUES(?,?,?,?,?)").bind(uid,email,username,ph,salt).run();
 stage="insert-profile";
