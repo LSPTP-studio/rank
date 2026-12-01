@@ -7,7 +7,25 @@ async function me(r,e){let t=token(r);return t?await e.DB.prepare("SELECT u.id,u
 async function api(r,e){let p=new URL(r.url).pathname,m=r.method,b=async()=>{try{return await r.json()}catch{return {}}};
 if(p==="/api/health")return J({ok:true,service:"GASMP Arena"});
 if(p==="/api/ranks"&&m==="GET"){let a=await e.DB.prepare("SELECT code,label,sort_order,divisions,stars_per_division,badge_color FROM rank_tiers ORDER BY sort_order").all(),s=await e.DB.prepare("SELECT id,name,starts_at,ends_at,status FROM seasons WHERE status='ACTIVE' LIMIT 1").first();return J({ranks:a.results,season:s});}
-if(p==="/api/register"&&m==="POST"){let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);if(await e.DB.prepare("SELECT id FROM users WHERE email=? OR username=?").bind(email,username).first())return J({error:"Email or username already exists."},409);let u=id(),salt=R(),ph=await P(password,salt);await e.DB.batch([e.DB.prepare("INSERT INTO users(id,email,username,password_hash,salt) VALUES(?,?,?,?,?)").bind(u,email,username,ph,salt),e.DB.prepare("INSERT INTO profiles(user_id,display_name) VALUES(?,?)").bind(u,username),e.DB.prepare("INSERT INTO wallets(user_id,balance) VALUES(?,0)").bind(u),e.DB.prepare("INSERT INTO player_ranks(user_id,tier_id,division,stars,season_id) SELECT ?,id,1,0,(SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1) FROM rank_tiers WHERE sort_order=1").bind(u)]);let t=R();await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(t),u,Math.floor(Date.now()/1000)+2592000).run();return J({ok:true},201,{"set-cookie":"gasmp_session="+t+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});}
+if(p==="/api/register"&&m==="POST"){
+let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");
+if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
+if(await e.DB.prepare("SELECT id FROM users WHERE email=? OR username=?").bind(email,username).first())return J({error:"Email or username already exists."},409);
+let uid=id(),salt=R(),ph=await P(password,salt),session=R(),expires=Math.floor(Date.now()/1000)+2592000;
+try{
+await e.DB.prepare("INSERT INTO users(id,email,username,password_hash,salt) VALUES(?,?,?,?,?)").bind(uid,email,username,ph,salt).run();
+await e.DB.prepare("INSERT INTO profiles(user_id,display_name) VALUES(?,?)").bind(uid,username).run();
+await e.DB.prepare("INSERT OR IGNORE INTO wallets(user_id,balance) VALUES(?,0)").bind(uid).run();
+let tier=await e.DB.prepare("SELECT id FROM rank_tiers ORDER BY sort_order LIMIT 1").first();
+if(tier)await e.DB.prepare("INSERT OR IGNORE INTO player_ranks(user_id,tier_id,division,stars,season_id) VALUES(?,?,1,0,(SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1))").bind(uid,tier.id).run();
+await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(session),uid,expires).run();
+return J({ok:true},201,{"set-cookie":"gasmp_session="+session+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});
+}catch(err){
+console.error("GASMP registration failed",err);
+try{await e.DB.prepare("DELETE FROM users WHERE id=?").bind(uid).run()}catch(cleanupError){console.error("GASMP registration cleanup failed",cleanupError)}
+return J({error:"Account creation failed while saving your player record. Please try again."},500);
+}
+}
 if(p==="/api/login"&&m==="POST"){let x=await b(),l=V(x.login,160),u=await e.DB.prepare("SELECT * FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(l,l).first();if(!u||await P(String(x.password||""),u.salt)!==u.password_hash)return J({error:"Incorrect login or password."},401);let t=R();await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(t),u.id,Math.floor(Date.now()/1000)+2592000).run();return J({ok:true},200,{"set-cookie":"gasmp_session="+t+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});}
 if(p==="/api/logout"&&m==="POST"){let t=token(r);if(t)await e.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await H(t)).run();return J({ok:true},200,{"set-cookie":"gasmp_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"});}
 let u=await me(r,e);if(p==="/api/me"&&m==="GET"){if(!u)return J({user:null});let q=await e.DB.prepare("SELECT t.label,t.code,t.badge_color,r.division,r.stars,t.divisions,t.stars_per_division FROM player_ranks r JOIN rank_tiers t ON t.id=r.tier_id WHERE r.user_id=?").bind(u.id).first();return J({user:u,rank:q});}if(!u)return J({error:"Sign in required."},401);if(!u.onboarding_complete&&p!=="/api/setup")return J({error:"Complete player setup first."},403);
