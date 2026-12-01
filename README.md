@@ -6,14 +6,14 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
 - Project: `rank-gasmp`
 - Pages URL: https://rank-gasmp.pages.dev
-- Latest verified deployment: https://c505df27.rank-gasmp.pages.dev
+- Latest verified deployment: pending this release
 - Source: https://github.com/LSPTP-studio/rank
 - D1 database binding: `DB` → `rank-gasmp-db`
 
 ## Current implementation
 
-- Responsive dark UI with home dashboard, competitive ladder, leaderboard, match rooms, community feed, profile editor and staff review view.
-- Email/username + password registration and login using PBKDF2-SHA-256 password derivation, hashed opaque session tokens and HttpOnly/Secure/SameSite cookies.
+- Responsive competitive arena UI with a dedicated sign-in / create-account first screen, account setup wizard, player dashboard, competitive ladder, leaderboard, match rooms, community feed, profile editor and staff review view.
+- Email/username + password registration and login using PBKDF2-SHA-256 password derivation, hashed opaque session tokens and HttpOnly/Secure/SameSite cookies. Registration and first login route users through player setup for Minecraft IGN, age range, optional gender and Discord contact.
 - D1-backed player profiles, rank ladder, seasons, wallets, points ledger, match rooms, match participants, match results, social posts, reactions, comments, friendships, reports, notifications and staff queues.
 - Match rooms require a named opponent and notify staff automatically.
 - Only match participants can submit results. Staff must approve before rank stars and points are awarded.
@@ -22,7 +22,7 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
 ## Setup still required
 
-- Enable Cloudflare R2 and create a bucket before enabling avatar, image or video uploads.
+- Profile pictures currently use small data-URL uploads stored in D1 (120 KB limit). Move them to Cloudflare R2 before scaling or enabling image/video media uploads.
 - Configure an email delivery provider before enabling email verification and password reset.
 - Promote the first trusted account to `owner` through the secured D1 admin workflow before staff can use the staff dashboard. Do not make public registration auto-promote to owner.
 - The current Pages deployment is uploaded directly. Git-based auto-deploy connection could not be completed because Cloudflare reported an internal Pages Git installation error. Deployments can still be made directly from this repository.
