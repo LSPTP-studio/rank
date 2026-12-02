@@ -30,6 +30,7 @@ function card(p) {
     .setDescription("**" + (p.rank || "Unranked") + "** · " + (p.stars || 0) + "/" + (p.stars_required || 5) + " ★")
     .addFields(
       { name: "Record", value: (p.wins || 0) + "W / " + (p.losses || 0) + "L", inline: true },
+      { name: "MMR", value: String(p.mmr || 1000), inline: true },
       { name: "Points", value: String(p.points || 0), inline: true },
       { name: "Region", value: p.region || "Unknown", inline: true }
     ).setFooter({ text: "GASMP Arena · Play fair. Respect everyone." });
