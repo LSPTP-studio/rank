@@ -4,6 +4,7 @@
 ALTER TABLE profiles ADD COLUMN region TEXT NOT NULL DEFAULT 'Asia';
 ALTER TABLE profiles ADD COLUMN main_class TEXT NOT NULL DEFAULT 'Unspecified';
 ALTER TABLE profiles ADD COLUMN player_tag TEXT;
+ALTER TABLE profiles ADD COLUMN server_name TEXT NOT NULL DEFAULT 'GASMP';
 
 ALTER TABLE match_results ADD COLUMN winner_class TEXT;
 ALTER TABLE match_results ADD COLUMN loser_class TEXT;
