@@ -6,9 +6,21 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
 - Project: `rank-gasmp`
 - Production URL: https://rank-gasmp.pages.dev
-- Latest verified deployment: https://4c7843c9.rank-gasmp.pages.dev
+- Latest verified deployment: https://rank-gasmp.pages.dev
 - Source: https://github.com/LSPTP-studio/rank
 - D1 binding: `DB` → `rank-gasmp-db`
+
+## Latest competitive expansion
+
+- Star-based rank progression: all ten tiers use five stars per promotion; divisions are removed from the player-facing UI and API.
+- Global, regional and server-filtered leaderboards; MMR; rank distribution; promotion ticker; archived season standings.
+- Player search by username, display name, player tag, Minecraft name or ID; public player cards; match history, win rate, K/D, progression graph, class picks and performance radar.
+- Live lobby lookup, player comparison and friend synergy stats.
+- LFG board, clan creation/joining and win-based clan rankings.
+- Mode, class and weapon meta; staff-published patch notes; verified creator directory.
+- Premium rank catalogue, comparison matrix, perk previews, limited-offer countdowns, gift orders and staff fulfilment queue. Payment provider and automatic in-game delivery are not configured yet.
+- Browser-source stream overlay URLs and a Discord.js slash-command bot source under `integrations/discord-bot/`.
+- Shareable PNG stat cards generated in the browser.
 
 ## Database migration
 
