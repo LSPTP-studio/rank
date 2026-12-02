@@ -6,9 +6,13 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
 - Project: `rank-gasmp`
 - Production URL: https://rank-gasmp.pages.dev
-- Latest verified deployment: https://7e394aec.rank-gasmp.pages.dev
+- Latest verified deployment: https://4c7843c9.rank-gasmp.pages.dev
 - Source: https://github.com/LSPTP-studio/rank
 - D1 binding: `DB` → `rank-gasmp-db`
+
+## Database migration
+
+- New D1 migration: `migrations/0002_arena_social_shop_settings.sql`. It creates direct-message storage, shop purchase safety triggers, the single-active-season index and the five-division Rookie tier. The migration has already been applied to the production D1 database.
 
 ## Implemented
 
@@ -28,7 +32,7 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
 ## External setup still required
 
-- **R2 is not enabled on the Cloudflare account yet.** Cloudflare returned error 10042 when checking R2. Instagram-style image/video post uploads and scalable avatar storage require enabling R2 and binding a bucket as `MEDIA`. Existing profile avatars continue to use the limited D1 data-URL path.
+- **R2 is not enabled on the Cloudflare account yet.** Cloudflare returned error 10042 when checking R2 because the service has not been enabled on the account. Enable R2 in the Cloudflare Dashboard, then bind a bucket as `MEDIA`. Instagram-style image/video post uploads and scalable avatar storage depend on that bucket. Existing profile avatars continue to use the limited D1 data-URL path.
 - Email verification and password recovery require an email delivery provider and its secret. Email/password sign-in works without that integration.
 - Promote the first trusted account to `owner` through a secured D1 admin workflow before staff catalogue and moderation tools can be used. Public registration must never grant staff roles.
 - Cloudflare Pages Git auto-deploy was previously unavailable due to a Cloudflare Git integration error; deployments can be uploaded directly.
