@@ -7,6 +7,7 @@ ALTER TABLE profiles ADD COLUMN player_tag TEXT;
 ALTER TABLE profiles ADD COLUMN server_name TEXT NOT NULL DEFAULT 'GASMP';
 ALTER TABLE users ADD COLUMN mmr INTEGER NOT NULL DEFAULT 1000;
 ALTER TABLE season_history ADD COLUMN final_mmr INTEGER NOT NULL DEFAULT 1000;
+ALTER TABLE user_settings ADD COLUMN contrast_mode TEXT NOT NULL DEFAULT 'normal';
 
 ALTER TABLE match_results ADD COLUMN winner_class TEXT;
 ALTER TABLE match_results ADD COLUMN loser_class TEXT;
