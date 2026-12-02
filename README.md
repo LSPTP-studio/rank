@@ -5,31 +5,39 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 ## Production deployment
 
 - Project: `rank-gasmp`
-- Pages URL: https://rank-gasmp.pages.dev
-- Latest verified deployment: https://55134f21.rank-gasmp.pages.dev
+- Production URL: https://rank-gasmp.pages.dev
+- Latest verified deployment: https://7e394aec.rank-gasmp.pages.dev
 - Source: https://github.com/LSPTP-studio/rank
-- D1 database binding: `DB` → `rank-gasmp-db`
+- D1 binding: `DB` → `rank-gasmp-db`
 
-## Current implementation
+## Implemented
 
-- Responsive competitive arena UI with a dedicated sign-in / create-account first screen, account setup wizard, player dashboard, competitive ladder, leaderboard, match rooms, community feed, profile editor and staff review view.
-- Email/username + password registration and login using PBKDF2-SHA-256 password derivation, hashed opaque session tokens and HttpOnly/Secure/SameSite cookies. Registration and first login route users through player setup for Minecraft IGN, age range, optional gender and Discord contact.
-- D1-backed player profiles, rank ladder, seasons, wallets, points ledger, match rooms, match participants, match results, social posts, reactions, comments, friendships, reports, notifications and staff queues.
-- Match rooms require a named opponent and notify staff automatically.
-- Only match participants can submit results. Staff must approve before rank stars and points are awarded.
-- Points awards update the wallet and ledger balance.
-- Staff APIs include match review, Discord change-request review, report resolution and owner-only role changes.
+- Responsive premium dark Arena UI with custom background, navigation, buttons, account header, profile avatars and light/dark/system appearance settings.
+- Per-user accent settings: violet, blue, cyan, red, green, orange and rainbow; optional synthesized interface click sounds.
+- Email/username sign-in and account creation using PBKDF2-SHA-256 password hashing, per-user salts, hashed session tokens and secure HttpOnly cookies.
+- Player setup with Minecraft IGN, private age range and optional gender.
+- Editable player profiles, avatar upload (PNG/JPG/WebP, 120 KB cap), bio and staff-reviewed Discord changes.
+- Competitive rank ladder with divisions and stars; Rookie now has five divisions.
+- Seasonal progression with season history. When the active season reaches its end date, the next rank request starts a new 90-day season and drops each player's placement by 3–6 divisions while clearing stars.
+- PvP rooms, participant-only result submissions, staff verification, rank stars and points awards.
+- Leaderboard, community posts, likes, reports, notifications and friend requests.
+- Friend-only direct messaging with block checks and read tracking.
+- Points shop with stock and balance validation enforced by database triggers, order history, staff approval/rejection/refunds and fulfilment tracking.
+- Staff queues for match results, account changes, reports and shop orders; staff can create shop catalogue items.
+- Owner/admin season rollover control.
 
-## Setup still required
+## External setup still required
 
-- Profile pictures currently use small data-URL uploads stored in D1 (120 KB limit). Move them to Cloudflare R2 before scaling or enabling image/video media uploads.
-- Configure an email delivery provider before enabling email verification and password reset.
-- Promote the first trusted account to `owner` through the secured D1 admin workflow before staff can use the staff dashboard. Do not make public registration auto-promote to owner.
-- The current Pages deployment is uploaded directly. Git-based auto-deploy connection could not be completed because Cloudflare reported an internal Pages Git installation error. Deployments can still be made directly from this repository.
-- Configure a custom domain if desired.
+- **R2 is not enabled on the Cloudflare account yet.** Cloudflare returned error 10042 when checking R2. Instagram-style image/video post uploads and scalable avatar storage require enabling R2 and binding a bucket as `MEDIA`. Existing profile avatars continue to use the limited D1 data-URL path.
+- Email verification and password recovery require an email delivery provider and its secret. Email/password sign-in works without that integration.
+- Promote the first trusted account to `owner` through a secured D1 admin workflow before staff catalogue and moderation tools can be used. Public registration must never grant staff roles.
+- Cloudflare Pages Git auto-deploy was previously unavailable due to a Cloudflare Git integration error; deployments can be uploaded directly.
+- Test account creation, login, friend requests, messaging, shop purchases and staff fulfilment using non-sensitive test accounts before opening registration widely.
 
-## Security / operational notes
+## Security and operations
 
-- Never commit credentials or API tokens.
-- The current UI and API are an initial live implementation, not a completed production moderation, messaging, shop-fulfilment or media pipeline.
-- Test with non-sensitive accounts before public launch. Review and extend rate limiting, anti-abuse controls, evidence handling, audit logging and data retention before opening registration widely.
+- Never commit credentials, API tokens or user passwords.
+- Shop purchases are guarded by database triggers that reject insufficient balance, unavailable stock and invalid totals; successful orders debit both the points balance and wallet, write a ledger entry and notify staff.
+- Match results are not awarded until staff approval.
+- Season rollover stores each player's final placement before resetting their division and stars.
+- Continue reviewing rate limits, anti-abuse controls, moderation, evidence retention and audit logging before public launch.
