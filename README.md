@@ -5,14 +5,14 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 ## Production deployment
 
 - Project: `rank-gasmp`
-- Production URL: https://a153350f.rank-gasmp.pages.dev
+- Production URL: https://4ec8eb7d.rank-gasmp.pages.dev
 - Latest verified deployment: https://a153350f.rank-gasmp.pages.dev
 - Source: https://github.com/LSPTP-studio/rank
 - D1 binding: `DB` → `rank-gasmp-db`
 
 ## Latest competitive expansion
 
-- Star-based rank progression: all ten tiers use five stars per promotion; divisions are removed from the player-facing UI and API.
+- Escalating rank progression: Unranked → Rookie → Bronze → Silver → Gold → Platinum → Diamond → Master → Grandmaster → Champion → Legend. Cumulative promotion milestones: 10, 50, 120, 220, 350, 520, 750, 1,050, 1,450 and 2,000 stars.
 - Global, regional and server-filtered leaderboards; MMR; rank distribution; promotion ticker; archived season standings.
 - Player search by username, display name, player tag, Minecraft name or ID; public player cards; match history, win rate, K/D, progression graph, class picks and performance radar.
 - Live lobby lookup, player comparison and friend synergy stats.
@@ -24,16 +24,16 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 
 ## Database migration
 
-- New D1 migration: `migrations/0002_arena_social_shop_settings.sql`. It creates direct-message storage, shop purchase safety triggers, the single-active-season index and the five-division Rookie tier. The migration has already been applied to the production D1 database.
+- `migrations/0004_rank_progression_v2.sql` adds lifetime career stars and the Unranked tier, then updates promotion requirements without deleting users, profiles, sessions or match history. Applied to production D1.
 
 ## Implemented
 
-- Responsive premium dark Arena UI with custom background, navigation, buttons, account header, profile avatars and light/dark/system appearance settings.
+- Responsive premium dark Arena UI with custom background, navigation, buttons, account header, profile avatars, podium-style top-three leaderboard and compact player rows, plus light/dark/system appearance settings.
 - Per-user accent settings: violet, blue, cyan, red, green, orange and rainbow; optional synthesized interface click sounds.
 - Email/username sign-in and account creation using PBKDF2-SHA-256 password hashing, per-user salts, hashed session tokens and secure HttpOnly cookies.
 - Player setup with Minecraft IGN, private age range and optional gender.
-- Editable player profiles, avatar upload (PNG/JPG/WebP, 120 KB cap), bio and staff-reviewed Discord changes.
-- Competitive rank ladder with five stars per tier; divisions are internal legacy fields and are not exposed to players.
+- Editable player profiles, browser-side image resizing/compression for PNG/JPG/WebP avatars (up to 8 MB input, compressed to a safe data-URL size), bio and staff-reviewed Discord changes.
+- Competitive rank ladder with cumulative star milestones and per-tier progress; divisions remain internal legacy fields and are not exposed to players.
 - Seasonal progression with season history. When the active season reaches its end date, the next rank request starts a new 90-day season and drops each player's placement by 3–6 tiers while clearing stars.
 - PvP rooms, participant-only result submissions, staff verification, rank stars and points awards.
 - Leaderboard, community posts, likes, reports, notifications and friend requests.
