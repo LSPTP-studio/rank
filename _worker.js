@@ -32,6 +32,26 @@ async function queueCommunityLobby(e,lobbyId,announcement=false){
  const eventType="LOBBY_UPSERT_"+String(lobby.revision||1).padStart(6,"0");
  await e.DB.prepare("INSERT OR IGNORE INTO discord_outbox(id,event_type,reference_id,payload_json) VALUES(?,?,?,?)").bind(id(),eventType,lobby.id,JSON.stringify(payload)).run();
 }
+async function submitCommunityLobbyWinner(e,lobbyId,hostId,winnerUsername){
+ const lobby=await e.DB.prepare("SELECT id,host_id,code,reward_points,status FROM community_lobbies WHERE id=?").bind(lobbyId).first();
+ if(!lobby)return {error:"Lobby not found.",status:404};
+ if(lobby.host_id!==hostId)return {error:"Only the lobby host can submit the winner.",status:403};
+ if(lobby.status!=="OPEN")return {error:"This lobby is already closed.",status:409};
+ const count=await e.DB.prepare("SELECT COUNT(*) n FROM community_lobby_members WHERE lobby_id=?").bind(lobbyId).first();
+ if(Number(count?.n||0)<2)return {error:"At least two players must join before a reward can be submitted.",status:400};
+ const winner=await e.DB.prepare("SELECT id,username FROM users WHERE username=? COLLATE NOCASE").bind(V(winnerUsername,24)).first();
+ if(!winner)return {error:"Winner account not found.",status:404};
+ const member=await e.DB.prepare("SELECT 1 FROM community_lobby_members WHERE lobby_id=? AND user_id=?").bind(lobbyId,winner.id).first();
+ if(!member)return {error:"The winner must be a member of this lobby.",status:400};
+ const claimId=id();
+ await e.DB.batch([
+  e.DB.prepare("INSERT INTO community_lobby_reward_claims(id,lobby_id,winner_id,submitted_by,reward_points) VALUES(?,?,?,?,?)").bind(claimId,lobbyId,winner.id,hostId,lobby.reward_points),
+  e.DB.prepare("UPDATE community_lobbies SET status='CLOSED',closed_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND status='OPEN'").bind(lobbyId),
+  e.DB.prepare("INSERT INTO staff_notifications(id,type,reference_id,title,body) VALUES(?,'LOBBY_REWARD',?,'Community lobby bounty review',?)").bind(id(),claimId,"Lobby "+lobby.code+" · winner @"+winner.username+" · "+lobby.reward_points+" points")
+ ]);
+ await queueCommunityLobby(e,lobbyId,false);
+ return {ok:true,claim_id:claimId,winner:winner.username,reward_points:Number(lobby.reward_points),status:"PENDING"};
+}
 async function changeCommunityLobby(e,lobbyId,action,userId){
  const lobby=await e.DB.prepare("SELECT * FROM community_lobbies WHERE id=?").bind(lobbyId).first();
  if(!lobby)return {error:"Lobby not found.",status:404};
