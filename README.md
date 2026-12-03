@@ -22,6 +22,12 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 - Browser-source stream overlay URLs and a Discord.js slash-command bot source under `integrations/discord-bot/`.
 - Shareable PNG stat cards generated in the browser.
 
+## Discord match delivery
+
+- Website-created ranked rooms are queued in D1 and delivered to the configured Discord matches channel by the always-on Python bot using an authenticated, retryable outbox.
+- Recent active match rooms are backfilled when the outbox migration is applied; duplicate deliveries are guarded by the event ID.
+- Configure the Pages secret `DISCORD_SYNC_SECRET` and matching bot-side sync secret. The bot must be online and able to send embeds in the configured match channel.
+
 ## Database migration
 
 - `migrations/0004_rank_progression_v2.sql` adds lifetime career stars and the Unranked tier, then updates promotion requirements without deleting users, profiles, sessions or match history. Applied to production D1.
