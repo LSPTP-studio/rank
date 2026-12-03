@@ -252,6 +252,131 @@ if(p==="/api/settings"&&m==="PATCH"){let x=await b(),theme=["dark","light","syst
 if(p==="/api/notifications"&&m==="GET"){let q=await e.DB.prepare("SELECT id,type,title,body,link,read_at,created_at FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 50").bind(u.id).all();return J({notifications:q.results});}
 if(p==="/api/notifications/read"&&m==="POST"){let x=await b();if(x.all)await e.DB.prepare("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE user_id=? AND read_at IS NULL").bind(u.id).run();else await e.DB.prepare("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?").bind(V(x.id,64),u.id).run();return J({ok:true});}
 let isStaff=["helper","moderator","admin","owner","developer"].includes(u.role);
+
+const canManagePlayers=["owner","admin"].includes(u.role);
+if(p==="/api/staff/users/search"&&m==="GET"){
+ if(!canManagePlayers)return J({error:"Owner or admin permission required."},403);
+ const term=V(new URL(r.url).searchParams.get("q"),48);
+ if(term.length<2)return J({error:"Enter at least 2 characters to search."},400);
+ const pattern="%"+term+"%";
+ const rows=await e.DB.prepare("SELECT u.id,u.username,CASE WHEN EXISTS(SELECT 1 FROM developer_accounts d WHERE d.user_id=u.id) THEN 'developer' ELSE u.role END role,u.mmr,u.career_stars,u.wins,u.losses,p.display_name,p.avatar_url,t.code rank_code,t.label rank,pr.stars FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN player_ranks pr ON pr.user_id=u.id LEFT JOIN rank_tiers t ON t.id=pr.tier_id WHERE u.username LIKE ? COLLATE NOCASE OR p.display_name LIKE ? COLLATE NOCASE OR u.minecraft_name LIKE ? COLLATE NOCASE ORDER BY CASE WHEN u.username=? COLLATE NOCASE THEN 0 ELSE 1 END,u.username LIMIT 15").bind(pattern,pattern,pattern,term).all();
+ return J({users:rows.results||[]});
+}
+let staffRank=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/rank$/);
+if(staffRank&&m==="POST"){
+ if(!canManagePlayers)return J({error:"Owner or admin permission required."},403);
+ const x=await b(),code=V(x.tier_code,32).toUpperCase();
+ const target=await e.DB.prepare("SELECT id,username,career_stars,mmr,role FROM users WHERE id=?").bind(staffRank[1]).first();
+ if(!target)return J({error:"Player not found."},404);
+ if(target.role==="owner"&&u.role!=="owner")return J({error:"Only the owner can edit the owner's rank."},403);
+ const tierRows=await e.DB.prepare("SELECT id,code,label,sort_order,stars_per_division FROM rank_tiers ORDER BY sort_order").all(),allTiers=tierRows.results||[];
+ const index=allTiers.findIndex(t=>t.code===code);
+ if(index<0)return J({error:"Choose a valid rank tier."},400);
+ const chosen=allTiers[index],old=await e.DB.prepare("SELECT pr.tier_id,pr.stars,pr.season_id,t.label,t.sort_order FROM player_ranks pr JOIN rank_tiers t ON t.id=pr.tier_id WHERE pr.user_id=?").bind(target.id).first();
+ const priorCareer=Number(target.career_stars)||0;
+ const localStars=old&&Number(old.tier_id)===Number(chosen.id)?Number(old.stars)||0:0;
+ const baseline=allTiers.slice(0,index).reduce((sum,t)=>sum+Number(t.stars_per_division||0),0);
+ const careerAfter=Math.max(priorCareer,baseline+localStars);
+ const active=await e.DB.prepare("SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1").first();
+ const seasonId=old?.season_id||active?.id||null,delta=careerAfter-priorCareer;
+ const ops=[
+  e.DB.prepare("INSERT INTO player_ranks(user_id,tier_id,division,stars,season_id) VALUES(?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET tier_id=excluded.tier_id,division=1,stars=excluded.stars,season_id=COALESCE(player_ranks.season_id,excluded.season_id),updated_at=CURRENT_TIMESTAMP").bind(target.id,chosen.id,localStars,seasonId),
+  e.DB.prepare("UPDATE users SET career_stars=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(careerAfter,target.id),
+  e.DB.prepare("INSERT INTO rank_events(id,user_id,season_id,tier_id,stars_delta,stars_after,points_delta,reason,mmr_after) VALUES(?,?,?,?,?,?,0,'STAFF_RANK_OVERRIDE',?)").bind(id(),target.id,seasonId,chosen.id,delta,localStars,Number(target.mmr)||1000),
+  e.DB.prepare("INSERT INTO notifications(id,user_id,type,title,body) VALUES(?,?,'STAFF_RANK','Rank updated by staff',?)").bind(id(),target.id,"Your rank was set to "+chosen.label+" by staff."),
+  e.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,detail) VALUES(?,?,'STAFF_RANK_OVERRIDE','user',?,?)").bind(id(),u.id,target.id,"Set @"+target.username+" to "+chosen.label)
+ ];
+ if(old&&Number(chosen.sort_order)>Number(old.sort_order))ops.push(e.DB.prepare("INSERT INTO rank_promo_events(id,user_id,from_tier,to_tier) VALUES(?,?,?,?)").bind(id(),target.id,old.label,chosen.label));
+ await e.DB.batch(ops);
+ return J({ok:true,username:target.username,rank:chosen.label,stars:localStars,career_stars:careerAfter});
+}
+let staffStars=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/stars$/);
+if(staffStars&&m==="POST"){
+ if(!canManagePlayers)return J({error:"Owner or admin permission required."},403);
+ const x=await b(),amount=Math.floor(Number(x.stars));
+ if(!Number.isSafeInteger(amount)||amount<1||amount>10000)return J({error:"Grant between 1 and 10,000 stars at a time."},400);
+ const target=await e.DB.prepare("SELECT id,username,career_stars,mmr,role FROM users WHERE id=?").bind(staffStars[1]).first();
+ if(!target)return J({error:"Player not found."},404);
+ if(target.role==="owner"&&u.role!=="owner")return J({error:"Only the owner can edit the owner's stars."},403);
+ let current=await e.DB.prepare("SELECT pr.tier_id,pr.stars,pr.season_id,t.label,t.code,t.sort_order,t.stars_per_division FROM player_ranks pr JOIN rank_tiers t ON t.id=pr.tier_id WHERE pr.user_id=?").bind(target.id).first();
+ const tierRows=await e.DB.prepare("SELECT id,code,label,sort_order,stars_per_division FROM rank_tiers ORDER BY sort_order").all(),allTiers=tierRows.results||[];
+ if(!allTiers.length)return J({error:"Rank tiers are not configured."},503);
+ if(!current){const first=allTiers[0],active=await e.DB.prepare("SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1").first();current={tier_id:first.id,stars:0,season_id:active?.id||null,label:first.label,code:first.code,sort_order:first.sort_order,stars_per_division:first.stars_per_division};}
+ let index=allTiers.findIndex(t=>Number(t.id)===Number(current.tier_id));
+ if(index<0)return J({error:"The player's current rank is invalid. Repair the rank before granting stars."},409);
+ let newStars=(Number(current.stars)||0)+amount,promotions=[];
+ while(index<allTiers.length-1&&newStars>=Number(allTiers[index].stars_per_division)){
+  newStars-=Number(allTiers[index].stars_per_division);
+  promotions.push({from:allTiers[index].label,to:allTiers[index+1].label});index++;
+ }
+ const finalTier=allTiers[index];
+ if(index===allTiers.length-1&&newStars>=Number(finalTier.stars_per_division))return J({error:"The requested grant exceeds the maximum Legend star cap."},409);
+ const seasonId=current.season_id||null,careerAfter=(Number(target.career_stars)||0)+amount;
+ const ops=[
+  e.DB.prepare("INSERT INTO player_ranks(user_id,tier_id,division,stars,season_id) VALUES(?,?,1,?,?) ON CONFLICT(user_id) DO UPDATE SET tier_id=excluded.tier_id,division=1,stars=excluded.stars,season_id=COALESCE(player_ranks.season_id,excluded.season_id),updated_at=CURRENT_TIMESTAMP").bind(target.id,finalTier.id,newStars,seasonId),
+  e.DB.prepare("UPDATE users SET career_stars=career_stars+?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(amount,target.id),
+  e.DB.prepare("INSERT INTO rank_events(id,user_id,season_id,tier_id,stars_delta,stars_after,points_delta,reason,mmr_after) VALUES(?,?,?,?,?,?,0,'STAFF_STAR_GRANT',?)").bind(id(),target.id,seasonId,finalTier.id,amount,newStars,Number(target.mmr)||1000),
+  e.DB.prepare("INSERT INTO notifications(id,user_id,type,title,body) VALUES(?,?,'STAFF_STARS','Stars granted by staff',?)").bind(id(),target.id,"Staff granted you "+amount+" stars. Your rank is now "+finalTier.label+"."),
+  e.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,detail) VALUES(?,?,'STAFF_STAR_GRANT','user',?,?)").bind(id(),u.id,target.id,"Granted "+amount+" stars to @"+target.username)
+ ];
+ for(const promo of promotions)ops.push(e.DB.prepare("INSERT INTO rank_promo_events(id,user_id,from_tier,to_tier) VALUES(?,?,?,?)").bind(id(),target.id,promo.from,promo.to));
+ await e.DB.batch(ops);
+ return J({ok:true,username:target.username,rank:finalTier.label,stars:newStars,granted:amount,career_stars:careerAfter,promotions});
+}
+let staffDelete=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)$/);
+if(staffDelete&&m==="DELETE"){
+ if(u.role!=="owner")return J({error:"Only the owner can permanently delete player accounts."},403);
+ const target=await e.DB.prepare("SELECT id,username,role FROM users WHERE id=?").bind(staffDelete[1]).first();
+ if(!target)return J({error:"Player not found."},404);
+ if(target.id===u.id)return J({error:"You cannot delete your own owner account."},400);
+ if(target.role==="owner")return J({error:"Owner accounts are protected from deletion."},403);
+ const x=await b();
+ if(String(x.confirm_username||"").trim().toLowerCase()!==String(target.username).toLowerCase())return J({error:"Type the exact username to confirm deletion."},400);
+ const ops=[
+  e.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,detail) VALUES(?,?,'DELETE_PLAYER_ACCOUNT','user',?,?)").bind(id(),u.id,target.id,"Permanently deleted @"+target.username),
+  e.DB.prepare("UPDATE audit_log SET actor_id=NULL WHERE actor_id=?").bind(target.id),
+  e.DB.prepare("UPDATE audit_logs SET actor_id=NULL WHERE actor_id=?").bind(target.id),
+  e.DB.prepare("UPDATE account_change_requests SET reviewed_by=NULL WHERE reviewed_by=?").bind(target.id),
+  e.DB.prepare("DELETE FROM account_change_requests WHERE user_id=?").bind(target.id),
+  e.DB.prepare("UPDATE developer_accounts SET granted_by=NULL WHERE granted_by=?").bind(target.id),
+  e.DB.prepare("UPDATE community_lobby_reward_claims SET reviewed_by=NULL WHERE reviewed_by=?").bind(target.id),
+  e.DB.prepare("DELETE FROM community_lobby_reward_claims WHERE winner_id=? OR submitted_by=?").bind(target.id,target.id),
+  e.DB.prepare("DELETE FROM community_lobbies WHERE host_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM clans WHERE owner_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM comments WHERE user_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM follows WHERE follower_id=? OR followed_id=?").bind(target.id,target.id),
+  e.DB.prepare("DELETE FROM blocks WHERE blocker_id=? OR blocked_id=?").bind(target.id,target.id),
+  e.DB.prepare("UPDATE match_results SET verified_by=NULL WHERE verified_by=?").bind(target.id),
+  e.DB.prepare("UPDATE match_rooms SET status='CANCELLED' WHERE id IN (SELECT room_id FROM match_results WHERE winner_id=? OR submitted_by=?)").bind(target.id,target.id),
+  e.DB.prepare("DELETE FROM match_results WHERE winner_id=? OR submitted_by=? OR room_id IN (SELECT id FROM match_rooms WHERE created_by=? OR opponent_id=?)").bind(target.id,target.id,target.id,target.id),
+  e.DB.prepare("DELETE FROM match_participants WHERE user_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM match_rooms WHERE created_by=? OR opponent_id=?").bind(target.id,target.id),
+  e.DB.prepare("UPDATE matches SET reviewed_by=NULL WHERE reviewed_by=?").bind(target.id),
+  e.DB.prepare("DELETE FROM matches WHERE challenger_id=? OR opponent_id=? OR winner_id=?").bind(target.id,target.id,target.id),
+  e.DB.prepare("DELETE FROM media_assets WHERE user_id=?").bind(target.id),
+  e.DB.prepare("UPDATE orders SET fulfilled_by=NULL WHERE fulfilled_by=?").bind(target.id),
+  e.DB.prepare("DELETE FROM orders WHERE user_id=?").bind(target.id),
+  e.DB.prepare("UPDATE patch_notes SET author_id=NULL WHERE author_id=?").bind(target.id),
+  e.DB.prepare("UPDATE point_transactions SET actor_id=NULL WHERE actor_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM point_transactions WHERE user_id=?").bind(target.id),
+  e.DB.prepare("UPDATE points_ledger SET actor_id=NULL WHERE actor_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM points_ledger WHERE user_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM reactions WHERE user_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM reports WHERE reporter_id=? OR target_id=?").bind(target.id,target.id),
+  e.DB.prepare("UPDATE reports SET reviewed_by=NULL WHERE reviewed_by=?").bind(target.id),
+  e.DB.prepare("DELETE FROM season_history WHERE user_id=?").bind(target.id),
+  e.DB.prepare("UPDATE shop_orders SET handled_by=NULL WHERE handled_by=?").bind(target.id),
+  e.DB.prepare("DELETE FROM shop_orders WHERE user_id=?").bind(target.id),
+  e.DB.prepare("UPDATE rank_orders SET gift_username=NULL WHERE gift_username=? COLLATE NOCASE").bind(target.username),
+  e.DB.prepare("DELETE FROM rank_orders WHERE buyer_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM rank_promo_events WHERE user_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM stream_tokens WHERE user_id=?").bind(target.id),
+  e.DB.prepare("DELETE FROM users WHERE id=?").bind(target.id)
+ ];
+ try{await e.DB.batch(ops);}catch(err){console.error("Player account deletion failed",err);return J({error:"Account deletion failed safely. Check remaining database references and retry."},409);}
+ return J({ok:true,deleted_username:target.username});
+}
+
 let lobbyRewardReview=p.match(/^\/api\/staff\/lobby-rewards\/([a-f0-9-]+)\/(approve|reject)$/);
 if(lobbyRewardReview&&m==="POST"){
  if(!isStaff)return J({error:"Staff only."},403);
