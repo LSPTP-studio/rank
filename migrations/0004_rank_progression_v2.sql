@@ -2,7 +2,7 @@
 -- Existing users, profiles, matches, points, MMR and sessions are retained.
 -- Reserve sort order 0 for the new Unranked starting tier.
 UPDATE rank_tiers SET sort_order=-sort_order;
-UPDATE rank_tiers SET sort_order=-sort_order+1;
+UPDATE rank_tiers SET sort_order=-sort_order;
 
 INSERT INTO rank_tiers(code,label,sort_order,divisions,stars_per_division,badge_color)
 VALUES('UNRANKED','Unranked',0,1,10,'#64748b');
