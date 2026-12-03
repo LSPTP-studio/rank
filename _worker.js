@@ -261,9 +261,11 @@ if(lobbyRewardReview&&m==="POST"){
  if(lobbyRewardReview[2]==="reject"){
   await e.DB.batch([
    e.DB.prepare("UPDATE community_lobby_reward_claims SET status='REJECTED',reviewed_by=?,reviewed_at=CURRENT_TIMESTAMP,staff_note=? WHERE id=? AND status='PENDING'").bind(u.id,note,claim.id),
+   e.DB.prepare("UPDATE community_lobbies SET revision=revision+1 WHERE id=?").bind(claim.lobby_id),
    e.DB.prepare("UPDATE staff_notifications SET status='CLOSED' WHERE reference_id=?").bind(claim.id),
    e.DB.prepare("INSERT INTO notifications(id,user_id,type,title,body) VALUES(?,?,'LOBBY_REWARD_REJECTED','Lobby reward not approved',?)").bind(id(),claim.winner_id,"The "+claim.reward_points+" point bounty for lobby "+claim.code+" was not approved.")
   ]);
+  await queueCommunityLobby(e,claim.lobby_id,false);
   return J({ok:true,status:"REJECTED"});
  }
  try{
@@ -273,10 +275,12 @@ if(lobbyRewardReview&&m==="POST"){
    e.DB.prepare("INSERT OR IGNORE INTO wallets(user_id,balance) VALUES(?,0)").bind(claim.winner_id),
    e.DB.prepare("UPDATE wallets SET balance=balance+?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(claim.reward_points,claim.winner_id),
    e.DB.prepare("INSERT INTO points_ledger(id,user_id,amount,balance_after,reason,reference_type,reference_id,actor_id) SELECT ?,?,?,balance,'COMMUNITY_LOBBY_REWARD','community_lobby',?,? FROM wallets WHERE user_id=?").bind(id(),claim.winner_id,claim.reward_points,claim.lobby_id,u.id,claim.winner_id),
+   e.DB.prepare("UPDATE community_lobbies SET revision=revision+1 WHERE id=?").bind(claim.lobby_id),
    e.DB.prepare("UPDATE staff_notifications SET status='CLOSED' WHERE reference_id=?").bind(claim.id),
    e.DB.prepare("INSERT INTO notifications(id,user_id,type,title,body) VALUES(?,?,'LOBBY_REWARD_APPROVED','GASMP lobby bounty awarded',?)").bind(id(),claim.winner_id,"You received "+claim.reward_points+" GASMP points for winning lobby "+claim.code+".")
   ]);
  }catch(err){console.error("Community lobby reward approval failed",err);return J({error:"Reward could not be paid safely. No points were added; check the staff queue and try again."},409);}
+ await queueCommunityLobby(e,claim.lobby_id,false);
  return J({ok:true,status:"APPROVED",reward_points:Number(claim.reward_points)});
 }
 if(p==="/api/staff/queue"&&m==="GET"){if(!isStaff)return J({error:"Staff only."},403);let q=await e.DB.prepare("SELECT mr.*,m.code FROM match_results mr JOIN match_rooms m ON m.id=mr.room_id WHERE mr.verified_at IS NULL ORDER BY mr.created_at").all(),lobbyRewards=await e.DB.prepare("SELECT c.id,c.reward_points,c.created_at,c.staff_note,l.code,l.title,w.username winner,h.username host FROM community_lobby_reward_claims c JOIN community_lobbies l ON l.id=c.lobby_id JOIN users w ON w.id=c.winner_id JOIN users h ON h.id=c.submitted_by WHERE c.status='PENDING' ORDER BY c.created_at").all(),reports=await e.DB.prepare("SELECT * FROM reports WHERE status='OPEN' ORDER BY created_at").all(),requests=await e.DB.prepare("SELECT a.*,u.username FROM account_change_requests a JOIN users u ON u.id=a.user_id WHERE a.status='PENDING' ORDER BY a.created_at").all(),shop=await e.DB.prepare("SELECT o.*,u.username,i.name item_name FROM shop_orders o JOIN users u ON u.id=o.user_id JOIN shop_items i ON i.id=o.item_id WHERE o.status IN ('pending','approved') ORDER BY o.created_at").all(),creators=await e.DB.prepare("SELECT c.*,u.username FROM creator_profiles c JOIN users u ON u.id=c.user_id WHERE c.verified=0").all(),rankOrders=await e.DB.prepare("SELECT o.*,u.username buyer,p.name product FROM rank_orders o JOIN users u ON u.id=o.buyer_id JOIN rank_products p ON p.id=o.product_id WHERE o.status IN ('pending','paid') ORDER BY o.created_at").all();return J({matches:q.results,lobby_rewards:lobbyRewards.results,reports:reports.results,account_requests:requests.results,shop_orders:shop.results,creators:creators.results,rank_orders:rankOrders.results});}
