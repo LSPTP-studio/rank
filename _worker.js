@@ -84,7 +84,8 @@ if((p==="/api/integrations/discord/events"||p==="/api/integrations/discord/ack")
 if(p==="/api/integrations/discord/events"&&m==="GET"){
  if(!syncAuthorized)return J({error:"Unauthorized."},401);
  await e.DB.prepare("UPDATE discord_outbox SET status='PENDING',claimed_at=NULL WHERE status='PROCESSING' AND claimed_at < datetime('now','-2 minutes')").run();
- let q=await e.DB.prepare("UPDATE discord_outbox SET status='PROCESSING',claimed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE id IN (SELECT id FROM discord_outbox WHERE status='PENDING' AND attempts<6 ORDER BY created_at LIMIT 10) RETURNING id,event_type,reference_id,payload_json,attempts,created_at").all();
+ const botVersion=Math.max(1,Number(r.headers.get("X-GASMP-BOT-VERSION")||"1")||1);
+ let q=await e.DB.prepare("UPDATE discord_outbox SET status='PROCESSING',claimed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE id IN (SELECT id FROM discord_outbox WHERE status='PENDING' AND attempts<6 AND (substr(event_type,1,13)<>'LOBBY_UPSERT_' OR ? >= 2) ORDER BY created_at LIMIT 10) RETURNING id,event_type,reference_id,payload_json,attempts,created_at").bind(botVersion).all();
  return J({events:q.results||[]});
 }
 if(p==="/api/integrations/discord/ack"&&m==="POST"){
