@@ -23,8 +23,61 @@ ops.push(e.DB.prepare("INSERT INTO notifications(id,user_id,type,title,body) VAL
 try{await e.DB.batch(ops);return await e.DB.prepare("SELECT * FROM seasons WHERE id=?").bind(nextId).first();}
 catch(err){let current=await e.DB.prepare("SELECT * FROM seasons WHERE status='ACTIVE' LIMIT 1").first();if(current)return current;throw err;}
 }
+
+async function queueCommunityLobby(e,lobbyId,announcement=false){
+ const lobby=await e.DB.prepare("SELECT l.*,u.username host FROM community_lobbies l JOIN users u ON u.id=l.host_id WHERE l.id=?").bind(lobbyId).first();
+ if(!lobby)return;
+ const members=await e.DB.prepare("SELECT u.username FROM community_lobby_members lm JOIN users u ON u.id=lm.user_id WHERE lm.lobby_id=? ORDER BY lm.joined_at").bind(lobbyId).all();
+ const payload={lobby_id:lobby.id,code:lobby.code,title:lobby.title,mode:lobby.mode,description:lobby.description,host:lobby.host,max_players:lobby.max_players,player_count:(members.results||[]).length,players:(members.results||[]).map(x=>x.username),access:lobby.access,reward_points:lobby.reward_points,status:lobby.status,created_at:lobby.created_at,announcement:!!announcement,url:"https://rank-gasmp.pages.dev/?page=matches&lobby="+encodeURIComponent(lobby.id)};
+ const eventType="LOBBY_UPSERT_"+String(lobby.revision||1).padStart(6,"0");
+ await e.DB.prepare("INSERT OR IGNORE INTO discord_outbox(id,event_type,reference_id,payload_json) VALUES(?,?,?,?)").bind(id(),eventType,lobby.id,JSON.stringify(payload)).run();
+}
+async function changeCommunityLobby(e,lobbyId,action,userId){
+ const lobby=await e.DB.prepare("SELECT * FROM community_lobbies WHERE id=?").bind(lobbyId).first();
+ if(!lobby)return {error:"Lobby not found.",status:404};
+ if(lobby.status!=="OPEN")return {error:"This lobby is already closed.",status:409};
+ if(action==="join"){
+  if(lobby.host_id===userId)return {error:"You are already the host of this lobby.",status:409};
+  if(lobby.access==="PRIVATE"){
+   const invite=await e.DB.prepare("SELECT 1 FROM community_lobby_invites WHERE lobby_id=? AND user_id=?").bind(lobbyId,userId).first();
+   if(!invite)return {error:"This is a private lobby. You are not on the invite list.",status:403};
+  }
+  const existing=await e.DB.prepare("SELECT 1 FROM community_lobby_members WHERE lobby_id=? AND user_id=?").bind(lobbyId,userId).first();
+  if(existing)return {ok:true,already_joined:true};
+  const count=await e.DB.prepare("SELECT COUNT(*) n FROM community_lobby_members WHERE lobby_id=?").bind(lobbyId).first();
+  if(Number(count?.n||0)>=Number(lobby.max_players))return {error:"This lobby is full.",status:409};
+  await e.DB.prepare("INSERT INTO community_lobby_members(lobby_id,user_id) VALUES(?,?)").bind(lobbyId,userId).run();
+ }else if(action==="leave"){
+  if(lobby.host_id===userId)return {error:"The host cannot leave their own lobby. Use Close lobby instead.",status:400};
+  const result=await e.DB.prepare("DELETE FROM community_lobby_members WHERE lobby_id=? AND user_id=?").bind(lobbyId,userId).run();
+  if(!result.meta?.changes)return {error:"You are not in this lobby.",status:404};
+ }else if(action==="close"){
+  const actor=await e.DB.prepare("SELECT role FROM users WHERE id=?").bind(userId).first();
+  if(lobby.host_id!==userId&&!["helper","moderator","admin","owner"].includes(actor?.role))return {error:"Only the host or staff can close this lobby.",status:403};
+  await e.DB.prepare("UPDATE community_lobbies SET status='CLOSED',closed_at=CURRENT_TIMESTAMP,revision=revision+1 WHERE id=? AND status='OPEN'").bind(lobbyId).run();
+  await queueCommunityLobby(e,lobbyId,false);
+  return {ok:true,status:"CLOSED"};
+ }else return {error:"Unsupported lobby action.",status:400};
+ await e.DB.prepare("UPDATE community_lobbies SET revision=revision+1 WHERE id=?").bind(lobbyId).run();
+ await queueCommunityLobby(e,lobbyId,false);
+ const count=await e.DB.prepare("SELECT COUNT(*) n FROM community_lobby_members WHERE lobby_id=?").bind(lobbyId).first();
+ return {ok:true,player_count:Number(count?.n||0),status:"OPEN"};
+}
 async function api(r,e){let p=new URL(r.url).pathname,m=r.method,b=async()=>{try{return await r.json()}catch{return {}}};
 if(p==="/api/health")return J({ok:true,service:"GASMP Arena"});
+let discordLobbyRoute=p.match(/^\/api\/integrations\/discord\/lobbies\/([a-f0-9-]+)\/(join|leave|close)$/);
+if(discordLobbyRoute&&m==="POST"){
+ const syncSecret=String(e.DISCORD_SYNC_SECRET||"");
+ if(!syncSecret||r.headers.get("Authorization")!==("Bearer "+syncSecret))return J({error:"Unauthorized."},401);
+ const x=await b(),username=V(x.username,24);
+ if(!/^[A-Za-z0-9_]{3,24}$/.test(username))return J({error:"Enter your GASMP website username."},400);
+ const identityValues=(Array.isArray(x.discord_identity)?x.discord_identity:[x.discord_identity]).map(v=>String(v||"").trim().toLowerCase()).filter(Boolean);
+ const linked=await e.DB.prepare("SELECT u.id,p.discord_tag FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.username=? COLLATE NOCASE").bind(username).first();
+ if(!linked)return J({error:"GASMP website account not found."},404);
+ if(!identityValues.includes(String(linked.discord_tag||"").trim().toLowerCase()))return J({error:"Your GASMP profile Discord field must match your Discord username before using lobby buttons."},403);
+ const result=await changeCommunityLobby(e,discordLobbyRoute[1],discordLobbyRoute[2],linked.id);
+ return result.error?J({error:result.error},result.status):J(result);
+}
 const syncSecret=String(e.DISCORD_SYNC_SECRET||"");
 const syncAuthorized=!!syncSecret&&r.headers.get("Authorization")===("Bearer "+syncSecret);
 if((p==="/api/integrations/discord/events"||p==="/api/integrations/discord/ack")&&!syncSecret)return J({error:"Discord sync is not configured."},503);
@@ -87,6 +140,32 @@ if(p==="/api/public/leaderboard"&&m==="GET"){let region=V(new URL(r.url).searchP
 if(p==="/api/public/player"&&m==="GET"){let name=new URL(r.url).searchParams.get("name"),q=await e.DB.prepare("SELECT u.username,u.minecraft_name,u.wins,u.losses,u.points,u.mmr,p.display_name,p.avatar_url,p.bio,p.region,p.main_class,p.player_tag,p.server_name,t.label rank,t.code rank_code,r.stars,t.stars_per_division stars_required,t.sort_order FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN player_ranks r ON r.user_id=u.id LEFT JOIN rank_tiers t ON t.id=r.tier_id WHERE u.username=? COLLATE NOCASE").bind(V(name,24)).first();if(!q)return J({error:"Player not found."},404);return J({player:q});}
 let ov=p.match(/^\/api\/overlay\/([A-Za-z0-9_-]{20,100})$/);if(ov&&m==="GET"){let hash=await H(ov[1]),q=await e.DB.prepare("SELECT u.username,u.wins,u.losses,u.points,u.mmr,t.label rank,t.badge_color,r.stars,t.stars_per_division stars_required FROM stream_tokens s JOIN users u ON u.id=s.user_id LEFT JOIN player_ranks r ON r.user_id=u.id LEFT JOIN rank_tiers t ON t.id=r.tier_id WHERE s.token_hash=?").bind(hash).first();return q?J({player:q}):J({error:"Invalid overlay token."},404);}
 let u=await me(r,e);if(p==="/api/me"&&m==="GET"){if(!u)return J({user:null});let q=await e.DB.prepare("SELECT t.label,t.code,t.badge_color,r.stars,t.stars_per_division AS stars_required,t.sort_order FROM player_ranks r JOIN rank_tiers t ON t.id=r.tier_id WHERE r.user_id=?").bind(u.id).first();return J({user:u,rank:q});}if(!u)return J({error:"Sign in required."},401);if(!u.onboarding_complete&&p!=="/api/setup")return J({error:"Complete player setup first."},403);
+if(p==="/api/lobbies"&&m==="GET"){
+ const rows=await e.DB.prepare("SELECT l.*,h.username host,(SELECT COUNT(*) FROM community_lobby_members lm WHERE lm.lobby_id=l.id) player_count,EXISTS(SELECT 1 FROM community_lobby_members lm WHERE lm.lobby_id=l.id AND lm.user_id=?) joined,EXISTS(SELECT 1 FROM community_lobby_invites li WHERE li.lobby_id=l.id AND li.user_id=?) invited FROM community_lobbies l JOIN users h ON h.id=l.host_id WHERE l.status='OPEN' AND (l.access='PUBLIC' OR l.host_id=? OR EXISTS(SELECT 1 FROM community_lobby_invites li WHERE li.lobby_id=l.id AND li.user_id=?)) ORDER BY l.created_at DESC LIMIT 60").bind(u.id,u.id,u.id,u.id).all();
+ const list=rows.results||[],ids=list.map(x=>x.id);
+ let members=[];
+ if(ids.length){members=(await e.DB.prepare("SELECT lm.lobby_id,u.username FROM community_lobby_members lm JOIN users u ON u.id=lm.user_id WHERE lm.lobby_id IN ("+ids.map(()=>"?").join(",")+") ORDER BY lm.joined_at").bind(...ids).all()).results||[];}
+ const byLobby={};for(const x of members)(byLobby[x.lobby_id]??=[]).push(x.username);
+ return J({lobbies:list.map(x=>({...x,is_host:x.host_id===u.id,players:byLobby[x.id]||[],can_join:x.status==="OPEN"&&x.host_id!==u.id&&!x.joined&&Number(x.player_count)<Number(x.max_players)&&(x.access==="PUBLIC"||x.invited)}))});
+}
+if(p==="/api/lobbies"&&m==="POST"){
+ const x=await b(),title=V(x.title,64),mode=V(x.mode||"Classic",32),description=V(x.description,280),maxPlayers=Math.max(2,Math.min(32,Math.floor(Number(x.max_players)||8))),access=x.access==="PRIVATE"?"PRIVATE":"PUBLIC";
+ if(title.length<3)return J({error:"Lobby title must contain at least 3 characters."},400);
+ const inviteNames=(Array.isArray(x.invited_usernames)?x.invited_usernames:String(x.invited_usernames||"").split(",")).map(v=>V(v,24)).filter(Boolean);
+ const uniqueNames=[...new Set(inviteNames.map(v=>v.toLowerCase()))].map(v=>inviteNames.find(n=>n.toLowerCase()===v));
+ if(access==="PRIVATE"&&!uniqueNames.length)return J({error:"Add at least one invited GASMP username for a private lobby."},400);
+ if(uniqueNames.length>Math.min(20,maxPlayers-1))return J({error:"Invite no more than 20 players or the available lobby slots."},400);
+ const invites=[];
+ for(const name of uniqueNames){const target=await e.DB.prepare("SELECT id,username FROM users WHERE username=? COLLATE NOCASE").bind(name).first();if(!target)return J({error:"GASMP user not found: "+name},404);if(target.id===u.id)return J({error:"You are already the host; do not invite yourself."},400);invites.push(target);}
+ const lobbyId=id(),code=R().replace(/[^A-Za-z0-9]/g,"").slice(0,6).toUpperCase(),reward=[25,50,75,100,150][crypto.getRandomValues(new Uint8Array(1))[0]%5];
+ const ops=[e.DB.prepare("INSERT INTO community_lobbies(id,code,host_id,title,mode,description,max_players,access,reward_points,status,revision) VALUES(?,?,?,?,?,?,?,?,?,'OPEN',1)").bind(lobbyId,code,u.id,title,mode,description,maxPlayers,access,reward),e.DB.prepare("INSERT INTO community_lobby_members(lobby_id,user_id) VALUES(?,?)").bind(lobbyId,u.id)];
+ for(const target of invites)ops.push(e.DB.prepare("INSERT INTO community_lobby_invites(lobby_id,user_id) VALUES(?,?)").bind(lobbyId,target.id));
+ await e.DB.batch(ops);await queueCommunityLobby(e,lobbyId,true);
+ return J({ok:true,id:lobbyId,code,access,reward_points:reward,max_players:maxPlayers},201);
+}
+let lobbyAction=p.match(/^\/api\/lobbies\/([a-f0-9-]+)\/(join|leave|close)$/);
+if(lobbyAction&&m==="POST"){const result=await changeCommunityLobby(e,lobbyAction[1],lobbyAction[2],u.id);return result.error?J({error:result.error},result.status):J(result);}
+
 if(p==="/api/setup"&&m==="POST"){if(u.onboarding_complete)return J({error:"Player setup is already complete."},409);let x=await b(),age=V(x.age_range,16),gender=V(x.gender,32),ign=V(x.ign,32),discord=V(x.discord_tag,80);if(!["13-15","16-17","18+","PREFER_NOT"].includes(age))return J({error:"Choose an age range or prefer not to say."},400);if(gender&&!["Woman","Man","Non-binary","Self-describe","PREFER_NOT"].includes(gender))return J({error:"Choose a valid gender option."},400);if(!/^[A-Za-z0-9_]{1,32}$/.test(ign))return J({error:"Enter a valid Minecraft username."},400);await e.DB.batch([e.DB.prepare("UPDATE profiles SET age_range=?,gender=?,discord_tag=?,onboarding_complete=1,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(age,gender||null,discord||null,u.id),e.DB.prepare("UPDATE users SET minecraft_name=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(ign,u.id)]);return J({ok:true});}
 if(p==="/api/avatar"&&m==="POST"){let x=await b(),data=String(x.data_url||"");if(!data.startsWith("data:image/")||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data)||data.length>120000)return J({error:"Profile picture upload is too large. Choose a smaller image."},400);await e.DB.prepare("UPDATE profiles SET avatar_url=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(data,u.id).run();return J({ok:true});}
 if(p==="/api/avatar"&&m==="DELETE"){await e.DB.prepare("UPDATE profiles SET avatar_url=NULL,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(u.id).run();return J({ok:true});}
