@@ -22,6 +22,15 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 - Browser-source stream overlay URLs and a Discord.js slash-command bot source under `integrations/discord-bot/`.
 - Shareable PNG stat cards generated in the browser.
 
+## Community match lobbies
+
+- The Matches page now includes multi-player public and invite-only community lobbies, separate from ranked 1v1 rooms.
+- Hosts choose a 2–32 player capacity, mode, description, visibility and registered GASMP usernames for private invites.
+- Each lobby rolls a random points bounty from 25, 50, 75, 100 or 150 GASMP points at creation. The bounty is displayed as pending staff verification; creating or joining a lobby never grants points or ranked stars automatically.
+- Members can join, leave, and view the current roster. Hosts and staff can close a lobby. Private lobbies are visible only to the host and invited accounts.
+- Website lobbies are queued to Discord through the authenticated D1 outbox. Discord cards expose Join, Leave and Close buttons; Discord actions verify the website account's saved Discord identity and are revalidated against the same D1 invite/capacity rules.
+- Migration: `migrations/0006_community_lobbies.sql`.
+
 ## Discord match delivery
 
 - Website-created ranked rooms are queued in D1 and delivered to the configured Discord matches channel by the always-on Python bot using an authenticated, retryable outbox.
