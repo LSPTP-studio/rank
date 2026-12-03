@@ -28,7 +28,8 @@ async function queueCommunityLobby(e,lobbyId,announcement=false){
  const lobby=await e.DB.prepare("SELECT l.*,u.username host FROM community_lobbies l JOIN users u ON u.id=l.host_id WHERE l.id=?").bind(lobbyId).first();
  if(!lobby)return;
  const members=await e.DB.prepare("SELECT u.username FROM community_lobby_members lm JOIN users u ON u.id=lm.user_id WHERE lm.lobby_id=? ORDER BY lm.joined_at").bind(lobbyId).all();
- const payload={lobby_id:lobby.id,code:lobby.code,title:lobby.title,mode:lobby.mode,description:lobby.description,host:lobby.host,max_players:lobby.max_players,player_count:(members.results||[]).length,players:(members.results||[]).map(x=>x.username),access:lobby.access,reward_points:lobby.reward_points,status:lobby.status,created_at:lobby.created_at,announcement:!!announcement,url:"https://rank-gasmp.pages.dev/?page=matches&lobby="+encodeURIComponent(lobby.id)};
+ const claim=await e.DB.prepare("SELECT c.status,c.reward_points,u.username winner FROM community_lobby_reward_claims c JOIN users u ON u.id=c.winner_id WHERE c.lobby_id=? ORDER BY c.created_at DESC LIMIT 1").bind(lobbyId).first();
+ const payload={lobby_id:lobby.id,code:lobby.code,title:lobby.title,mode:lobby.mode,description:lobby.description,host:lobby.host,max_players:lobby.max_players,player_count:(members.results||[]).length,players:(members.results||[]).map(x=>x.username),access:lobby.access,reward_points:lobby.reward_points,status:lobby.status,reward_claim_status:claim?.status||null,reward_winner:claim?.winner||null,created_at:lobby.created_at,announcement:!!announcement,url:"https://rank-gasmp.pages.dev/?page=matches&lobby="+encodeURIComponent(lobby.id)};
  const eventType="LOBBY_UPSERT_"+String(lobby.revision||1).padStart(6,"0");
  await e.DB.prepare("INSERT OR IGNORE INTO discord_outbox(id,event_type,reference_id,payload_json) VALUES(?,?,?,?)").bind(id(),eventType,lobby.id,JSON.stringify(payload)).run();
 }
