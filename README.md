@@ -5,7 +5,7 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 ## Production deployment
 
 - Project: `rank-gasmp`
-- Production URL: https://4ec8eb7d.rank-gasmp.pages.dev
+- Production URL: https://cf8e68b4.rank-gasmp.pages.dev
 - Latest verified deployment: https://a153350f.rank-gasmp.pages.dev
 - Source: https://github.com/LSPTP-studio/rank
 - D1 binding: `DB` → `rank-gasmp-db`
