@@ -65,9 +65,12 @@ async function changeCommunityLobby(e,lobbyId,action,userId){
   }
   const existing=await e.DB.prepare("SELECT 1 FROM community_lobby_members WHERE lobby_id=? AND user_id=?").bind(lobbyId,userId).first();
   if(existing)return {ok:true,already_joined:true};
-  const count=await e.DB.prepare("SELECT COUNT(*) n FROM community_lobby_members WHERE lobby_id=?").bind(lobbyId).first();
-  if(Number(count?.n||0)>=Number(lobby.max_players))return {error:"This lobby is full.",status:409};
-  await e.DB.prepare("INSERT INTO community_lobby_members(lobby_id,user_id) VALUES(?,?)").bind(lobbyId,userId).run();
+  const inserted=await e.DB.prepare("INSERT OR IGNORE INTO community_lobby_members(lobby_id,user_id) SELECT ?,? WHERE (SELECT COUNT(*) FROM community_lobby_members WHERE lobby_id=?) < ? AND EXISTS(SELECT 1 FROM community_lobbies WHERE id=? AND status='OPEN')").bind(lobbyId,userId,lobbyId,Number(lobby.max_players),lobbyId).run();
+  if(!inserted.meta?.changes){
+   const stillMember=await e.DB.prepare("SELECT 1 FROM community_lobby_members WHERE lobby_id=? AND user_id=?").bind(lobbyId,userId).first();
+   if(stillMember)return {ok:true,already_joined:true};
+   return {error:"This lobby is full or has just been closed.",status:409};
+  }
  }else if(action==="leave"){
   if(lobby.host_id===userId)return {error:"The host cannot leave their own lobby. Use Close lobby instead.",status:400};
   const result=await e.DB.prepare("DELETE FROM community_lobby_members WHERE lobby_id=? AND user_id=?").bind(lobbyId,userId).run();
