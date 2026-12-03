@@ -31,6 +31,16 @@ Dedicated Cloudflare Pages application for the GASMP competitive PvP community.
 - Website lobbies are queued to Discord through the authenticated D1 outbox. Discord cards expose Join, Leave and Close buttons; Discord actions verify the website account's saved Discord identity and are revalidated against the same D1 invite/capacity rules.
 - Migration: `migrations/0006_community_lobbies.sql`.
 
+## Community match lobbies and rewards
+
+- The Matches page supports public and invite-only community lobbies, separate from ranked 1v1 rooms.
+- Hosts choose a 2–32 player capacity, mode, description, visibility, and invited registered GASMP usernames for private lobbies.
+- Each lobby rolls a random bounty from 25, 50, 75, 100, or 150 GASMP points. Joining never pays automatically.
+- The host submits a winner only after at least two members have joined. The lobby closes and the bounty enters the staff review queue.
+- Staff approval credits the winner's GASMP points and wallet ledger. Rejection awards nothing. A unique ledger index prevents duplicate payouts.
+- Discord lobby embeds mirror rosters and status, with Join, Leave, Submit winner, and Close controls. Discord actions validate website username and saved Discord identity against the same D1 access/capacity rules.
+- Applied migrations: `0006_community_lobbies.sql`, `0007_lobby_reward_review.sql`, and `0008_lobby_reward_idempotency.sql`.
+
 ## Discord match delivery
 
 - Website-created ranked rooms are queued in D1 and delivered to the configured Discord matches channel by the always-on Python bot using an authenticated, retryable outbox.
