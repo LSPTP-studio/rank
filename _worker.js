@@ -327,8 +327,9 @@ async function loadCommunityLobbies(){
    const access=l.access==="PRIVATE"?"🔒 PRIVATE":"🌐 PUBLIC";
    const joined=!!l.joined,full=count>=max,hosted=!!l.is_host;
    let action=hosted?"<button disabled>HOST</button>":joined?"<button data-lobby='"+esc(l.id)+"' data-action='leave' onclick='lobbyAction(this.dataset.lobby,this.dataset.action)'>Leave lobby</button>":l.can_join?"<button class='primary' data-lobby='"+esc(l.id)+"' data-action='join' onclick='lobbyAction(this.dataset.lobby,this.dataset.action)'>Join lobby →</button>":full?"<button disabled>Lobby full</button>":l.access==="PRIVATE"?"<button disabled>Invite only</button>":"<button disabled>Unavailable</button>";
+   const finish=hosted&&players.length>=2?"<button class='primary' data-lobby='"+esc(l.id)+"' onclick='finishLobby(this.dataset.lobby)'>🏆 Finish & submit winner</button>":"";
    const close=hosted?"<button data-lobby='"+esc(l.id)+"' data-action='close' onclick='lobbyAction(this.dataset.lobby,this.dataset.action)'>Close lobby</button>":"";
-   return "<section class='card' style='grid-column:span 6;margin:0'><div style='display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap'><span class='pill'>"+access+"</span><span class='pill'>"+esc(l.code)+"</span></div><h3 style='font:700 21px Space Grotesk;margin:14px 0 5px'>"+esc(l.title)+"</h3><p class='muted small'>Hosted by <b>@"+esc(l.host)+"</b> · "+esc(l.mode)+"</p><p style='min-height:38px'>"+esc(l.description||"No extra details.")+"</p><div style='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap'><b>👥 "+count+" / "+max+" players</b><b>🎁 "+Number(l.reward_points)+" GASMP points</b></div><div class='bar'><i style='width:"+pct+"%'></i></div><p class='muted small'>"+(players.length?players.map(n=>"@"+esc(n)).join(" · "):"No players joined yet")+"</p><p class='muted small'>Random reward is held for staff verification. Lobbies do not award ranked stars.</p><div style='display:flex;gap:8px;flex-wrap:wrap'>"+action+close+"</div></section>"
+   return "<section class='card' style='grid-column:span 6;margin:0'><div style='display:flex;justify-content:space-between;gap:8px;align-items:center;flex-wrap:wrap'><span class='pill'>"+access+"</span><span class='pill'>"+esc(l.code)+"</span></div><h3 style='font:700 21px Space Grotesk;margin:14px 0 5px'>"+esc(l.title)+"</h3><p class='muted small'>Hosted by <b>@"+esc(l.host)+"</b> · "+esc(l.mode)+"</p><p style='min-height:38px'>"+esc(l.description||"No extra details.")+"</p><div style='display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap'><b>👥 "+count+" / "+max+" players</b><b>🎁 "+Number(l.reward_points)+" GASMP points</b></div><div class='bar'><i style='width:"+pct+"%'></i></div><p class='muted small'>"+(players.length?players.map(n=>"@"+esc(n)).join(" · "):"No players joined yet")+"</p><p class='muted small'>Random reward is held for staff verification. Lobbies do not award ranked stars.</p><div style='display:flex;gap:8px;flex-wrap:wrap'>"+action+finish+close+"</div></section>"
   }).join("");
  }catch(e){host.innerHTML="<div class='card' style='grid-column:span 12'>Could not load lobbies: "+esc(e.message)+"</div>";}
 }
@@ -337,6 +338,12 @@ async function createCommunityLobby(){
  if(title.length<3){say("Give your lobby a name (at least 3 characters).");return}
  if(access==="PRIVATE"&&!invited.length){say("Add at least one invited GASMP username.");return}
  try{const x=await req("/lobbies","POST",{title,mode:$("#lobbyMode").value,description:$("#lobbyDescription").value,max_players:Number($("#lobbyCapacity").value),access,invited_usernames:invited});say("Lobby "+x.code+" created · random bounty: "+x.reward_points+" points.");matches()}catch(e){say(e.message)}
+}
+async function finishLobby(id){
+ const winner=prompt("Enter the GASMP website username of the winner:");
+ if(!winner||!winner.trim())return;
+ if(!confirm("Close this lobby and submit "+winner.trim()+" for the random points bounty? Staff approval is required before points are credited."))return;
+ try{const x=await req("/lobbies/"+encodeURIComponent(id)+"/finish","POST",{winner_username:winner.trim()});say("Winner submitted · "+x.reward_points+" points pending staff approval.");await loadCommunityLobbies()}catch(e){say(e.message)}
 }
 async function lobbyAction(id,action){
  if(action==="close"&&!confirm("Close this lobby? No one else will be able to join."))return;
