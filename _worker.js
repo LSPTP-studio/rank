@@ -25,6 +25,28 @@ catch(err){let current=await e.DB.prepare("SELECT * FROM seasons WHERE status='A
 }
 async function api(r,e){let p=new URL(r.url).pathname,m=r.method,b=async()=>{try{return await r.json()}catch{return {}}};
 if(p==="/api/health")return J({ok:true,service:"GASMP Arena"});
+const syncSecret=String(e.DISCORD_SYNC_SECRET||"");
+const syncAuthorized=!!syncSecret&&r.headers.get("Authorization")===("Bearer "+syncSecret);
+if((p==="/api/integrations/discord/events"||p==="/api/integrations/discord/ack")&&!syncSecret)return J({error:"Discord sync is not configured."},503);
+if(p==="/api/integrations/discord/events"&&m==="GET"){
+ if(!syncAuthorized)return J({error:"Unauthorized."},401);
+ await e.DB.prepare("UPDATE discord_outbox SET status='PENDING',claimed_at=NULL WHERE status='PROCESSING' AND claimed_at < datetime('now','-2 minutes')").run();
+ let q=await e.DB.prepare("UPDATE discord_outbox SET status='PROCESSING',claimed_at=CURRENT_TIMESTAMP,attempts=attempts+1 WHERE id IN (SELECT id FROM discord_outbox WHERE status='PENDING' AND attempts<6 ORDER BY created_at LIMIT 10) RETURNING id,event_type,reference_id,payload_json,attempts,created_at").all();
+ return J({events:q.results||[]});
+}
+if(p==="/api/integrations/discord/ack"&&m==="POST"){
+ if(!syncAuthorized)return J({error:"Unauthorized."},401);
+ let x=await b(),eventId=String(x.event_id||"").slice(0,64);
+ if(!eventId)return J({error:"event_id is required."},400);
+ let event=await e.DB.prepare("SELECT id,attempts FROM discord_outbox WHERE id=?").bind(eventId).first();
+ if(!event)return J({error:"Outbox event not found."},404);
+ if(x.success===true){
+  await e.DB.prepare("UPDATE discord_outbox SET status='SENT',delivered_at=CURRENT_TIMESTAMP,discord_channel_id=?,discord_message_id=?,last_error=NULL WHERE id=?").bind(String(x.channel_id||"").slice(0,32)||null,String(x.message_id||"").slice(0,32)||null,eventId).run();
+ }else{
+  await e.DB.prepare("UPDATE discord_outbox SET status=CASE WHEN attempts>=6 THEN 'FAILED' ELSE 'PENDING' END,claimed_at=NULL,last_error=? WHERE id=?").bind(String(x.error||"Discord delivery failed").slice(0,500),eventId).run();
+ }
+ return J({ok:true});
+}
 if(p==="/api/ranks"&&m==="GET"){let a=await e.DB.prepare("SELECT t.code,t.label,t.sort_order,t.stars_per_division AS stars_required,(SELECT SUM(x.stars_per_division) FROM rank_tiers x WHERE x.sort_order<=t.sort_order) AS total_stars_required,t.badge_color FROM rank_tiers t ORDER BY t.sort_order").all(),s=await rotateSeason(e);return J({ranks:a.results,season:s});}
 if(p==="/api/register"&&m==="POST"){
 let uid=null,stage="parse";
@@ -94,7 +116,21 @@ if(p==="/api/store/orders"&&m==="POST"){let x=await b(),product=await e.DB.prepa
 if(p==="/api/stream-token"&&m==="POST"){let raw=R()+R(),hash=await H(raw);await e.DB.prepare("INSERT INTO stream_tokens(id,user_id,token_hash) VALUES(?,?,?) ON CONFLICT(user_id) DO UPDATE SET token_hash=excluded.token_hash,created_at=CURRENT_TIMESTAMP").bind(id(),u.id,hash).run();return J({ok:true,url:new URL(r.url).origin+"/overlay/"+raw});}
 if(p==="/api/profile-comments"&&m==="POST"){let x=await b(),target=await e.DB.prepare("SELECT id FROM users WHERE username=? COLLATE NOCASE").bind(V(x.username,24)).first(),body=V(x.body,500);if(!target||target.id===u.id||!body)return J({error:"Choose another player and enter a comment."},400);await e.DB.prepare("INSERT INTO profile_comments(id,profile_user_id,author_id,body) VALUES(?,?,?,?)").bind(id(),target.id,u.id,body).run();return J({ok:true},201);}
 if(p==="/api/matches"&&m==="GET"){let q=await e.DB.prepare("SELECT m.id,m.code,m.mode,m.format,m.status,m.created_at,u.username creator FROM match_rooms m JOIN users u ON u.id=m.created_by WHERE m.status IN ('OPEN','STAFF_PINGED','ACCEPTED','IN_PROGRESS','UNDER_REVIEW') ORDER BY m.created_at DESC LIMIT 50").all();return J({matches:q.results});}
-if(p==="/api/matches"&&m==="POST"){let x=await b(),op=V(x.opponent,24),target=op?await e.DB.prepare("SELECT id FROM users WHERE username=? COLLATE NOCASE").bind(op).first():null;if(!op)return J({error:"Choose an opponent to create a ranked room."},400);if(!target)return J({error:"Opponent not found."},404);if(target.id===u.id)return J({error:"You cannot challenge yourself."},400);let mid=id(),code=R().slice(0,6).toUpperCase();await e.DB.prepare("INSERT INTO match_rooms(id,code,created_by,opponent_id,mode,format,status) VALUES(?,?,?,?,?,?,'STAFF_PINGED')").bind(mid,code,u.id,target?target.id:null,V(x.mode||"Classic",32),["BO1","BO3","BO5"].includes(x.format)?x.format:"BO1").run();await e.DB.prepare("INSERT INTO match_participants(room_id,user_id,team) VALUES(?,?,'A')").bind(mid,u.id).run();await e.DB.prepare("INSERT INTO match_participants(room_id,user_id,team) VALUES(?,?,'B')").bind(mid,target.id).run();await e.DB.prepare("INSERT INTO staff_notifications(id,type,reference_id,title,body) VALUES(?,'MATCH_ROOM',?,'New PvP room',?)").bind(id(),mid,u.username+" created room "+code).run();return J({id:mid,code,status:"STAFF_PINGED"},201);}
+if(p==="/api/matches"&&m==="POST"){
+ let x=await b(),op=V(x.opponent,24),target=op?await e.DB.prepare("SELECT id,username FROM users WHERE username=? COLLATE NOCASE").bind(op).first():null;
+ if(!op)return J({error:"Choose an opponent to create a ranked room."},400);
+ if(!target)return J({error:"Opponent not found."},404);
+ if(target.id===u.id)return J({error:"You cannot challenge yourself."},400);
+ let mid=id(),code=R().slice(0,6).toUpperCase(),mode=V(x.mode||"Classic",32),format=["BO1","BO3","BO5"].includes(x.format)?x.format:"BO1";
+ await e.DB.prepare("INSERT INTO match_rooms(id,code,created_by,opponent_id,mode,format,status) VALUES(?,?,?,?,?,?,'STAFF_PINGED')").bind(mid,code,u.id,target.id,mode,format).run();
+ await e.DB.prepare("INSERT INTO match_participants(room_id,user_id,team) VALUES(?,?,'A')").bind(mid,u.id).run();
+ await e.DB.prepare("INSERT INTO match_participants(room_id,user_id,team) VALUES(?,?,'B')").bind(mid,target.id).run();
+ await e.DB.prepare("INSERT INTO staff_notifications(id,type,reference_id,title,body) VALUES(?,'MATCH_ROOM',?,'New PvP room',?)").bind(id(),mid,u.username+" created room "+code).run();
+ let payload={match_id:mid,code,mode,format,status:"STAFF_PINGED",creator:u.username,opponent:target.username,created_at:new Date().toISOString(),url:"https://rank-gasmp.pages.dev/"};
+ try{await e.DB.prepare("INSERT OR IGNORE INTO discord_outbox(id,event_type,reference_id,payload_json) VALUES(?,?,?,?)").bind(id(),"MATCH_CREATED",mid,JSON.stringify(payload)).run();}
+ catch(err){console.error("GASMP Discord outbox enqueue failed",err);}
+ return J({id:mid,code,status:"STAFF_PINGED",discord_sync:"queued"},201);
+}
 if(p==="/api/feed"&&m==="GET"){let q=await e.DB.prepare("SELECT p.id,p.caption,p.created_at,u.username,pr.display_name,(SELECT COUNT(*) FROM reactions r WHERE r.post_id=p.id) likes,EXISTS(SELECT 1 FROM reactions r WHERE r.post_id=p.id AND r.user_id=?) liked FROM posts p JOIN users u ON u.id=p.user_id LEFT JOIN profiles pr ON pr.user_id=u.id WHERE p.visibility='public' ORDER BY p.created_at DESC LIMIT 50").bind(u.id).all();return J({posts:q.results});}
 if(p==="/api/posts"&&m==="POST"){let x=await b(),c=V(x.caption,1200);if(!c)return J({error:"Post cannot be empty."},400);await e.DB.prepare("INSERT INTO posts(id,user_id,caption) VALUES(?,?,?)").bind(id(),u.id,c).run();return J({ok:true},201);}
 let lk=p.match(/^\/api\/posts\/([a-f0-9-]+)\/like$/);if(lk&&m==="POST"){let old=await e.DB.prepare("SELECT post_id FROM reactions WHERE post_id=? AND user_id=?").bind(lk[1],u.id).first();if(old)await e.DB.prepare("DELETE FROM reactions WHERE post_id=? AND user_id=?").bind(lk[1],u.id).run();else await e.DB.prepare("INSERT INTO reactions(post_id,user_id) VALUES(?,?)").bind(lk[1],u.id).run();return J({liked:!old});}
