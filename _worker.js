@@ -85,7 +85,7 @@ async function changeCommunityLobby(e,lobbyId,action,userId){
 }
 async function api(r,e){let p=new URL(r.url).pathname,m=r.method,b=async()=>{try{return await r.json()}catch{return {}}};
 if(p==="/api/health")return J({ok:true,service:"GASMP Arena"});
-let discordLobbyRoute=p.match(/^\/api\/integrations\/discord\/lobbies\/([a-f0-9-]+)\/(join|leave|close)$/);
+let discordLobbyRoute=p.match(/^\/api\/integrations\/discord\/lobbies\/([a-f0-9-]+)\/(join|leave|close|finish)$/);
 if(discordLobbyRoute&&m==="POST"){
  const syncSecret=String(e.DISCORD_SYNC_SECRET||"");
  if(!syncSecret||r.headers.get("Authorization")!==("Bearer "+syncSecret))return J({error:"Unauthorized."},401);
@@ -95,7 +95,7 @@ if(discordLobbyRoute&&m==="POST"){
  const linked=await e.DB.prepare("SELECT u.id,p.discord_tag FROM users u JOIN profiles p ON p.user_id=u.id WHERE u.username=? COLLATE NOCASE").bind(username).first();
  if(!linked)return J({error:"GASMP website account not found."},404);
  if(!identityValues.includes(String(linked.discord_tag||"").trim().toLowerCase()))return J({error:"Your GASMP profile Discord field must match your Discord username before using lobby buttons."},403);
- const result=await changeCommunityLobby(e,discordLobbyRoute[1],discordLobbyRoute[2],linked.id);
+ const result=discordLobbyRoute[2]==="finish"?await submitCommunityLobbyWinner(e,discordLobbyRoute[1],linked.id,x.winner_username):await changeCommunityLobby(e,discordLobbyRoute[1],discordLobbyRoute[2],linked.id);
  return result.error?J({error:result.error},result.status):J(result);
 }
 const syncSecret=String(e.DISCORD_SYNC_SECRET||"");
@@ -184,8 +184,8 @@ if(p==="/api/lobbies"&&m==="POST"){
  await e.DB.batch(ops);await queueCommunityLobby(e,lobbyId,true);
  return J({ok:true,id:lobbyId,code,access,reward_points:reward,max_players:maxPlayers},201);
 }
-let lobbyAction=p.match(/^\/api\/lobbies\/([a-f0-9-]+)\/(join|leave|close)$/);
-if(lobbyAction&&m==="POST"){const result=await changeCommunityLobby(e,lobbyAction[1],lobbyAction[2],u.id);return result.error?J({error:result.error},result.status):J(result);}
+let lobbyAction=p.match(/^\/api\/lobbies\/([a-f0-9-]+)\/(join|leave|close|finish)$/);
+if(lobbyAction&&m==="POST"){const x=await b(),result=lobbyAction[2]==="finish"?await submitCommunityLobbyWinner(e,lobbyAction[1],u.id,x.winner_username):await changeCommunityLobby(e,lobbyAction[1],lobbyAction[2],u.id);return result.error?J({error:result.error},result.status):J(result);}
 
 if(p==="/api/setup"&&m==="POST"){if(u.onboarding_complete)return J({error:"Player setup is already complete."},409);let x=await b(),age=V(x.age_range,16),gender=V(x.gender,32),ign=V(x.ign,32),discord=V(x.discord_tag,80);if(!["13-15","16-17","18+","PREFER_NOT"].includes(age))return J({error:"Choose an age range or prefer not to say."},400);if(gender&&!["Woman","Man","Non-binary","Self-describe","PREFER_NOT"].includes(gender))return J({error:"Choose a valid gender option."},400);if(!/^[A-Za-z0-9_]{1,32}$/.test(ign))return J({error:"Enter a valid Minecraft username."},400);await e.DB.batch([e.DB.prepare("UPDATE profiles SET age_range=?,gender=?,discord_tag=?,onboarding_complete=1,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(age,gender||null,discord||null,u.id),e.DB.prepare("UPDATE users SET minecraft_name=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(ign,u.id)]);return J({ok:true});}
 if(p==="/api/avatar"&&m==="POST"){let x=await b(),data=String(x.data_url||"");if(!data.startsWith("data:image/")||!/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(data)||data.length>120000)return J({error:"Profile picture upload is too large. Choose a smaller image."},400);await e.DB.prepare("UPDATE profiles SET avatar_url=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(data,u.id).run();return J({ok:true});}
