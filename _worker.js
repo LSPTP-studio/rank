@@ -253,18 +253,41 @@ if(p==="/api/notifications"&&m==="GET"){let q=await e.DB.prepare("SELECT id,type
 if(p==="/api/notifications/read"&&m==="POST"){let x=await b();if(x.all)await e.DB.prepare("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE user_id=? AND read_at IS NULL").bind(u.id).run();else await e.DB.prepare("UPDATE notifications SET read_at=CURRENT_TIMESTAMP WHERE id=? AND user_id=?").bind(V(x.id,64),u.id).run();return J({ok:true});}
 let isStaff=["helper","moderator","admin","owner","developer"].includes(u.role);
 
-const canManagePlayers=["owner","admin"].includes(u.role);
+if(p==="/api/staff/overview"&&m==="GET"){
+ if(!isStaff)return J({error:"Staff only."},403);
+ const queries=await Promise.all([
+  e.DB.prepare("SELECT COUNT(*) n FROM users").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM match_results WHERE verified_at IS NOT NULL").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM match_results WHERE verified_at IS NULL").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM community_lobby_reward_claims WHERE status='PENDING'").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM reports WHERE status='OPEN'").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM shop_orders WHERE status IN ('pending','approved')").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM creator_profiles WHERE verified=0").first(),
+  e.DB.prepare("SELECT COUNT(*) n FROM community_lobbies WHERE status='OPEN'").first(),
+  e.DB.prepare("SELECT COALESCE(SUM(points),0) n FROM users").first()
+ ]);
+ const keys=["players","verified_matches","pending_matches","pending_lobby_rewards","open_reports","open_shop_orders","creators_to_verify","open_lobbies","points_in_circulation"];
+ return J({metrics:Object.fromEntries(keys.map((key,i)=>[key,Number(queries[i]?.n)||0]))});
+}
+if(p==="/api/staff/audit"&&m==="GET"){
+ if(!isStaff)return J({error:"Staff only."},403);
+ const rows=await e.DB.prepare("SELECT a.id,a.action,a.target_type,a.target_id,a.detail,a.created_at,u.username actor FROM audit_log a LEFT JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 40").all();
+ return J({events:rows.results||[]});
+}
+
+
+const canManagePlayers=["owner","admin","developer"].includes(u.role);
 if(p==="/api/staff/users/search"&&m==="GET"){
- if(!canManagePlayers)return J({error:"Owner or admin permission required."},403);
+ if(!canManagePlayers)return J({error:"Owner, admin or developer permission required."},403);
  const term=V(new URL(r.url).searchParams.get("q"),48);
  if(term.length<2)return J({error:"Enter at least 2 characters to search."},400);
  const pattern="%"+term+"%";
- const rows=await e.DB.prepare("SELECT u.id,u.username,CASE WHEN EXISTS(SELECT 1 FROM developer_accounts d WHERE d.user_id=u.id) THEN 'developer' ELSE u.role END role,u.mmr,u.career_stars,u.wins,u.losses,p.display_name,p.avatar_url,t.code rank_code,t.label rank,pr.stars FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN player_ranks pr ON pr.user_id=u.id LEFT JOIN rank_tiers t ON t.id=pr.tier_id WHERE u.username LIKE ? COLLATE NOCASE OR p.display_name LIKE ? COLLATE NOCASE OR u.minecraft_name LIKE ? COLLATE NOCASE ORDER BY CASE WHEN u.username=? COLLATE NOCASE THEN 0 ELSE 1 END,u.username LIMIT 15").bind(pattern,pattern,pattern,term).all();
+ const rows=await e.DB.prepare("SELECT u.id,u.username,CASE WHEN EXISTS(SELECT 1 FROM developer_accounts d WHERE d.user_id=u.id) THEN 'developer' ELSE u.role END role,u.mmr,u.career_stars,u.wins,u.losses,p.display_name,p.avatar_url,p.visibility,u.points,t.code rank_code,t.label rank,pr.stars FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN player_ranks pr ON pr.user_id=u.id LEFT JOIN rank_tiers t ON t.id=pr.tier_id WHERE u.username LIKE ? COLLATE NOCASE OR p.display_name LIKE ? COLLATE NOCASE OR u.minecraft_name LIKE ? COLLATE NOCASE ORDER BY CASE WHEN u.username=? COLLATE NOCASE THEN 0 ELSE 1 END,u.username LIMIT 15").bind(pattern,pattern,pattern,term).all();
  return J({users:rows.results||[]});
 }
 let staffRank=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/rank$/);
 if(staffRank&&m==="POST"){
- if(!canManagePlayers)return J({error:"Owner or admin permission required."},403);
+ if(!canManagePlayers)return J({error:"Owner, admin or developer permission required."},403);
  const x=await b(),code=V(x.tier_code,32).toUpperCase();
  const target=await e.DB.prepare("SELECT id,username,career_stars,mmr,role FROM users WHERE id=?").bind(staffRank[1]).first();
  if(!target)return J({error:"Player not found."},404);
@@ -292,7 +315,7 @@ if(staffRank&&m==="POST"){
 }
 let staffStars=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/stars$/);
 if(staffStars&&m==="POST"){
- if(!canManagePlayers)return J({error:"Owner or admin permission required."},403);
+ if(!canManagePlayers)return J({error:"Owner, admin or developer permission required."},403);
  const x=await b(),amount=Math.floor(Number(x.stars));
  if(!Number.isSafeInteger(amount)||amount<1||amount>10000)return J({error:"Grant between 1 and 10,000 stars at a time."},400);
  const target=await e.DB.prepare("SELECT id,username,career_stars,mmr,role FROM users WHERE id=?").bind(staffStars[1]).first();
@@ -323,6 +346,55 @@ if(staffStars&&m==="POST"){
  await e.DB.batch(ops);
  return J({ok:true,username:target.username,rank:finalTier.label,stars:newStars,granted:amount,career_stars:careerAfter,promotions});
 }
+
+let staffPoints=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/points$/);
+if(staffPoints&&m==="POST"){
+ if(!canManagePlayers)return J({error:"Owner, admin or developer permission required."},403);
+ const x=await b(),delta=Math.trunc(Number(x.delta));
+ if(!Number.isSafeInteger(delta)||delta===0||Math.abs(delta)>100000)return J({error:"Use a positive or negative adjustment up to 100,000 points."},400);
+ const target=await e.DB.prepare("SELECT id,username,points,role FROM users WHERE id=?").bind(staffPoints[1]).first();
+ if(!target)return J({error:"Player not found."},404);
+ if(target.role==="owner"&&u.role!=="owner")return J({error:"Only the owner can adjust the owner's points."},403);
+ await e.DB.prepare("INSERT OR IGNORE INTO wallets(user_id,balance) VALUES(?,?)").bind(target.id,Number(target.points)||0).run();
+ const wallet=await e.DB.prepare("SELECT balance FROM wallets WHERE user_id=?").bind(target.id).first();
+ if(Number(target.points)+delta<0||Number(wallet?.balance||0)+delta<0)return J({error:"That adjustment would make the player's balance negative."},409);
+ await e.DB.batch([
+  e.DB.prepare("UPDATE users SET points=points+?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(delta,target.id),
+  e.DB.prepare("UPDATE wallets SET balance=balance+?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(delta,target.id),
+  e.DB.prepare("INSERT INTO points_ledger(id,user_id,amount,balance_after,reason,reference_type,reference_id,actor_id) SELECT ?,?,?,balance,'STAFF_ADJUSTMENT','staff',?,? FROM wallets WHERE user_id=?").bind(id(),target.id,delta,"manual:"+id(),u.id,target.id),
+  e.DB.prepare("INSERT INTO notifications(id,user_id,type,title,body) VALUES(?,?,'STAFF_POINTS','Points balance adjusted',?)").bind(id(),target.id,"Staff adjusted your GASMP points by "+(delta>0?"+":"")+delta+"."),
+  e.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,detail) VALUES(?,?,'STAFF_POINTS_ADJUSTMENT','user',?,?)").bind(id(),u.id,target.id,"Adjusted @"+target.username+" by "+delta+" points")
+ ]);
+ return J({ok:true,username:target.username,points:Number(target.points)+delta});
+}
+let staffMmr=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/mmr$/);
+if(staffMmr&&m==="POST"){
+ if(!canManagePlayers)return J({error:"Owner, admin or developer permission required."},403);
+ const x=await b(),value=Math.trunc(Number(x.mmr));
+ if(!Number.isSafeInteger(value)||value<0||value>5000)return J({error:"MMR must be between 0 and 5,000."},400);
+ const target=await e.DB.prepare("SELECT id,username,role,mmr FROM users WHERE id=?").bind(staffMmr[1]).first();
+ if(!target)return J({error:"Player not found."},404);
+ if(target.role==="owner"&&u.role!=="owner")return J({error:"Only the owner can edit the owner's MMR."},403);
+ const rr=await e.DB.prepare("SELECT pr.tier_id,pr.stars,pr.season_id FROM player_ranks pr WHERE pr.user_id=?").bind(target.id).first();
+ await e.DB.batch([
+  e.DB.prepare("UPDATE users SET mmr=?,updated_at=CURRENT_TIMESTAMP WHERE id=?").bind(value,target.id),
+  e.DB.prepare("INSERT INTO rank_events(id,user_id,season_id,tier_id,stars_delta,stars_after,points_delta,reason,mmr_after) VALUES(?,?,?,?,0,?,0,'STAFF_MMR_OVERRIDE',?)").bind(id(),target.id,rr?.season_id||null,rr?.tier_id||null,Number(rr?.stars)||0,value),
+  e.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,detail) VALUES(?,?,'STAFF_MMR_OVERRIDE','user',?,?)").bind(id(),u.id,target.id,"Set @"+target.username+" MMR to "+value)
+ ]);
+ return J({ok:true,username:target.username,mmr:value});
+}
+let staffVisibility=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)\/visibility$/);
+if(staffVisibility&&m==="POST"){
+ if(!canManagePlayers)return J({error:"Owner, admin or developer permission required."},403);
+ const x=await b(),visibility=x.visibility==="PRIVATE"?"PRIVATE":"PUBLIC";
+ const target=await e.DB.prepare("SELECT id,username,role FROM users WHERE id=?").bind(staffVisibility[1]).first();
+ if(!target)return J({error:"Player not found."},404);
+ if(target.role==="owner"&&u.role!=="owner")return J({error:"Only the owner can change the owner's visibility."},403);
+ await e.DB.prepare("UPDATE profiles SET visibility=?,updated_at=CURRENT_TIMESTAMP WHERE user_id=?").bind(visibility,target.id).run();
+ await e.DB.prepare("INSERT INTO audit_log(id,actor_id,action,target_type,target_id,detail) VALUES(?,?,'STAFF_PROFILE_VISIBILITY','user',?,?)").bind(id(),u.id,target.id,"Set @"+target.username+" profile to "+visibility);
+ return J({ok:true,username:target.username,visibility});
+}
+
 let staffDelete=p.match(/^\/api\/staff\/users\/([a-f0-9-]+)$/);
 if(staffDelete&&m==="DELETE"){
  if(u.role!=="owner")return J({error:"Only the owner can permanently delete player accounts."},403);
