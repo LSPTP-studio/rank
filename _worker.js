@@ -1,8 +1,9 @@
 const J=(x,s=200,h={})=>new Response(JSON.stringify(x),{status:s,headers:Object.assign({"content-type":"application/json","cache-control":"no-store"},h)});
 const id=()=>crypto.randomUUID(),te=new TextEncoder(),hex=b=>Array.from(new Uint8Array(b)).map(x=>x.toString(16).padStart(2,"0")).join("");
-const H=async x=>hex(await crypto.subtle.digest("SHA-256",te.encode(x))),R=()=>btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replace(/[+/=]/g,"z"),V=(x,n)=>String(x||"").trim().slice(0,n);
+const H=async x=>hex(await crypto.subtle.digest("SHA-256",te.encode(x))),R=()=>hex(crypto.getRandomValues(new Uint8Array(32))),V=(x,n)=>String(x||"").trim().slice(0,n);
 const P=async(p,s)=>{let k=await crypto.subtle.importKey("raw",te.encode(p),"PBKDF2",false,["deriveBits"]);return hex(await crypto.subtle.deriveBits({name:"PBKDF2",salt:te.encode(s),iterations:100000,hash:"SHA-256"},k,256));};
-const token=r=>((r.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("gasmp_session="))||"").slice(14);
+const token=r=>{const part=(r.headers.get("Cookie")||"").split(";").map(x=>x.trim()).find(x=>x.startsWith("gasmp_session="));return part?part.slice("gasmp_session=".length):"";};
+const sessionCookie=(r,value,maxAge=2592000)=>{const expires=new Date(Date.now()+maxAge*1000).toUTCString(),secure=new URL(r.url).protocol==="https:"?"; Secure":"";return "gasmp_session="+value+"; Path=/; HttpOnly; SameSite=Lax; Max-Age="+maxAge+"; Expires="+expires+secure;};
 async function me(r,e){let t=token(r);if(!t)return null;let user=await e.DB.prepare("SELECT u.id,u.email,u.username,u.minecraft_name,u.role,u.points,u.mmr,u.career_stars,u.wins,u.losses,u.points,u.mmr,p.display_name,p.avatar_url,p.bio,p.accent,p.discord_tag,p.age_range,p.gender,p.region,p.main_class,p.player_tag,p.server_name,p.onboarding_complete FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN profiles p ON p.user_id=u.id WHERE s.token_hash=? AND s.expires_at>?").bind(await H(t),Math.floor(Date.now()/1000)).first();if(user&&await e.DB.prepare("SELECT 1 FROM developer_accounts WHERE user_id=?").bind(user.id).first())user.role="developer";return user;}
 async function rotateSeason(e){
 let active=await e.DB.prepare("SELECT * FROM seasons WHERE status='ACTIVE' LIMIT 1").first();
@@ -127,40 +128,59 @@ if(p==="/api/integrations/discord/ack"&&m==="POST"){
 }
 if(p==="/api/ranks"&&m==="GET"){let a=await e.DB.prepare("SELECT t.code,t.label,t.sort_order,t.stars_per_division AS stars_required,(SELECT SUM(x.stars_per_division) FROM rank_tiers x WHERE x.sort_order<=t.sort_order) AS total_stars_required,t.badge_color FROM rank_tiers t ORDER BY t.sort_order").all(),s=await rotateSeason(e);return J({ranks:a.results,season:s});}
 if(p==="/api/register"&&m==="POST"){
-let uid=null,stage="parse";
-try{
-let x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");
-if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||!/^[A-Za-z0-9_]{3,24}$/.test(username)||password.length<10)return J({error:"Valid email, 3–24 character username and 10+ character password required."},400);
-stage="check-existing-account";
-if(await e.DB.prepare("SELECT id FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(email,username).first())return J({error:"Email or username already exists."},409);
-stage="generate-user-id";
-uid=id();
-stage="generate-password-salt";
-let salt=R();
-stage="hash-password";
-let ph=await P(password,salt);
-stage="generate-session-token";
-let session=R(),expires=Math.floor(Date.now()/1000)+2592000;
-stage="insert-user";
-await e.DB.prepare("INSERT INTO users(id,email,username,password_hash,salt) VALUES(?,?,?,?,?)").bind(uid,email,username,ph,salt).run();
-stage="insert-profile";
-await e.DB.prepare("INSERT INTO profiles(user_id,display_name) VALUES(?,?)").bind(uid,username).run();
-stage="create-wallet";
-await e.DB.prepare("INSERT OR IGNORE INTO wallets(user_id,balance) VALUES(?,0)").bind(uid).run();
-stage="assign-initial-rank";
-let tier=await e.DB.prepare("SELECT id FROM rank_tiers ORDER BY sort_order LIMIT 1").first();
-if(tier)await e.DB.prepare("INSERT OR IGNORE INTO player_ranks(user_id,tier_id,division,stars,season_id) VALUES(?,?,1,0,(SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1))").bind(uid,tier.id).run();
-stage="create-session";
-await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(session),uid,expires).run();
-return J({ok:true},201,{"set-cookie":"gasmp_session="+session+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});
-}catch(err){
-console.error("GASMP registration failed at "+stage,err);
-if(uid){try{await e.DB.prepare("DELETE FROM users WHERE id=?").bind(uid).run()}catch(cleanupError){console.error("GASMP registration cleanup failed",cleanupError)}}
-return J({error:"Account creation failed.",code:"REGISTER_"+stage.toUpperCase().replace(/[^A-Z0-9]+/g,"_")},500);
+ try{
+  const x=await b(),email=V(x.email,160).toLowerCase(),username=V(x.username,24),password=String(x.password||"");
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))return J({error:"Enter a valid email address."},400);
+  if(!/^[A-Za-z0-9_]{3,24}$/.test(username))return J({error:"Username must be 3–24 letters, numbers or underscores."},400);
+  if(password.length<10||password.length>256)return J({error:"Password must be between 10 and 256 characters."},400);
+  if(await e.DB.prepare("SELECT id FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(email,username).first())return J({error:"Email or username already exists."},409);
+  const userId=id(),salt=R(),passwordHash=await P(password,salt),session=R(),expires=Math.floor(Date.now()/1000)+2592000;
+  const tier=await e.DB.prepare("SELECT id FROM rank_tiers ORDER BY sort_order LIMIT 1").first();
+  const statements=[
+   e.DB.prepare("INSERT INTO users(id,email,username,password_hash,salt) VALUES(?,?,?,?,?)").bind(userId,email,username,passwordHash,salt),
+   e.DB.prepare("INSERT INTO profiles(user_id,display_name) VALUES(?,?)").bind(userId,username),
+   e.DB.prepare("INSERT INTO wallets(user_id,balance) VALUES(?,0)").bind(userId)
+  ];
+  if(tier)statements.push(e.DB.prepare("INSERT INTO player_ranks(user_id,tier_id,division,stars,season_id) VALUES(?,?,1,0,(SELECT id FROM seasons WHERE status='ACTIVE' LIMIT 1))").bind(userId,tier.id));
+  statements.push(e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(session),userId,expires));
+  await e.DB.batch(statements);
+  return J({ok:true,created:true},201,{"set-cookie":sessionCookie(r,session),"cache-control":"no-store"});
+ }catch(err){
+  const message=String(err?.message||err||"");
+  console.error("GASMP registration failed",message);
+  if(/UNIQUE constraint failed/i.test(message))return J({error:"Email or username already exists."},409);
+  return J({error:"Account creation failed. Please try again.",code:"REGISTER_FAILED"},500);
+ }
 }
+if(p==="/api/login"&&m==="POST"){
+ try{
+  const x=await b(),login=V(x.login,160),password=String(x.password||"");
+  if(!login||!password)return J({error:"Enter your email or username and password."},400);
+  if(password.length>256)return J({error:"Incorrect login or password."},401);
+  const user=await e.DB.prepare("SELECT id,email,username,password_hash,salt FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(login,login).first();
+  if(!user)return J({error:"Incorrect login or password."},401);
+  if(await P(password,user.salt)!==user.password_hash)return J({error:"Incorrect login or password."},401);
+  const session=R(),expires=Math.floor(Date.now()/1000)+2592000;
+  await e.DB.batch([
+   e.DB.prepare("DELETE FROM sessions WHERE expires_at<=?").bind(Math.floor(Date.now()/1000)),
+   e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(session),user.id,expires)
+  ]);
+  return J({ok:true},200,{"set-cookie":sessionCookie(r,session),"cache-control":"no-store"});
+ }catch(err){
+  console.error("GASMP login failed",String(err?.message||err||""));
+  return J({error:"Sign-in is temporarily unavailable. Please try again."},503);
+ }
 }
-if(p==="/api/login"&&m==="POST"){let x=await b(),l=V(x.login,160),u=await e.DB.prepare("SELECT * FROM users WHERE email=? COLLATE NOCASE OR username=? COLLATE NOCASE").bind(l,l).first();if(!u||await P(String(x.password||""),u.salt)!==u.password_hash)return J({error:"Incorrect login or password."},401);let t=R();await e.DB.prepare("INSERT INTO sessions(token_hash,user_id,expires_at) VALUES(?,?,?)").bind(await H(t),u.id,Math.floor(Date.now()/1000)+2592000).run();return J({ok:true},200,{"set-cookie":"gasmp_session="+t+"; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=2592000"});}
-if(p==="/api/logout"&&m==="POST"){let t=token(r);if(t)await e.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await H(t)).run();return J({ok:true},200,{"set-cookie":"gasmp_session=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0"});}
+if(p==="/api/logout"&&m==="POST"){
+ try{
+  const current=token(r);
+  if(current)await e.DB.prepare("DELETE FROM sessions WHERE token_hash=?").bind(await H(current)).run();
+  return J({ok:true},200,{"set-cookie":sessionCookie(r,"",0),"cache-control":"no-store"});
+ }catch(err){
+  console.error("GASMP logout failed",String(err?.message||err||""));
+  return J({error:"Could not sign out. Please try again."},500);
+ }
+}
 if(p==="/api/public/leaderboard"&&m==="GET"){let region=V(new URL(r.url).searchParams.get("region"),30)||"Global",sql="SELECT u.username,p.display_name,t.label rank,r.stars,t.stars_per_division stars_required,u.wins,u.losses,u.points,u.mmr,p.region FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN player_ranks r ON r.user_id=u.id LEFT JOIN rank_tiers t ON t.id=r.tier_id";let q=region==="Global"?await e.DB.prepare(sql+" ORDER BY u.mmr DESC,t.sort_order DESC,r.stars DESC,u.wins DESC LIMIT 10").all():await e.DB.prepare(sql+" WHERE p.region=? ORDER BY u.mmr DESC,t.sort_order DESC,r.stars DESC,u.wins DESC LIMIT 10").bind(region).all();return J({players:q.results,region});}
 if(p==="/api/public/player"&&m==="GET"){let name=new URL(r.url).searchParams.get("name"),q=await e.DB.prepare("SELECT u.username,u.minecraft_name,u.wins,u.losses,u.points,u.mmr,p.display_name,p.avatar_url,p.bio,p.region,p.main_class,p.player_tag,p.server_name,t.label rank,t.code rank_code,r.stars,t.stars_per_division stars_required,t.sort_order FROM users u LEFT JOIN profiles p ON p.user_id=u.id LEFT JOIN player_ranks r ON r.user_id=u.id LEFT JOIN rank_tiers t ON t.id=r.tier_id WHERE u.username=? COLLATE NOCASE AND COALESCE(p.visibility,'PUBLIC')='PUBLIC'").bind(V(name,24)).first();if(!q)return J({error:"Player not found."},404);return J({player:q});}
 let ov=p.match(/^\/api\/overlay\/([A-Za-z0-9_-]{20,100})$/);if(ov&&m==="GET"){let hash=await H(ov[1]),q=await e.DB.prepare("SELECT u.username,u.wins,u.losses,u.points,u.mmr,t.label rank,t.badge_color,r.stars,t.stars_per_division stars_required FROM stream_tokens s JOIN users u ON u.id=s.user_id LEFT JOIN player_ranks r ON r.user_id=u.id LEFT JOIN rank_tiers t ON t.id=r.tier_id WHERE s.token_hash=?").bind(hash).first();return q?J({player:q}):J({error:"Invalid overlay token."},404);}
@@ -579,6 +599,20 @@ input:focus,textarea:focus,select:focus{border-color:#9b8cff;box-shadow:0 0 0 3p
 body.theme-light .top,body.theme-light .card,body.theme-light .metric-card,body.theme-light .leaderboard-surface,body.theme-light .leaderboard-toolbar,body.theme-light .staff-tabs{background:rgba(255,255,255,.93);border-color:#d8deec}
 body.theme-light .nav button{color:#58637b}body.theme-light .nav button.active{color:#242b44}
 body.theme-light input,body.theme-light textarea,body.theme-light select{background:#fff;color:#1a2234}
+</style><style id="gasmp-auth-fix">
+.auth-layout{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(340px,.9fr);gap:28px;align-items:center;width:min(1080px,94vw);margin:clamp(22px,7vh,70px) auto 36px}
+.auth-pitch{padding:clamp(22px,4vw,48px);border:1px solid rgba(155,140,255,.22);border-radius:26px;background:radial-gradient(ellipse at 90% 0%,rgba(157,140,255,.24),transparent 42%),linear-gradient(145deg,#202447,#102c3a);box-shadow:0 25px 65px #0005}
+.auth-pitch h1{font:800 clamp(38px,5vw,62px)/.98 'Space Grotesk',sans-serif;letter-spacing:-2px;margin:22px 0}.auth-pitch p{color:#bdc9df;line-height:1.65}.auth-pitch p:not(.muted){padding:11px 0;border-top:1px solid #ffffff14;font-size:13px}
+.auth-box{padding:clamp(22px,3vw,34px);border:1px solid rgba(155,140,255,.2);border-radius:24px;background:linear-gradient(145deg,rgba(20,30,48,.98),rgba(9,17,30,.98));box-shadow:0 25px 70px #0007}
+.auth-box h2{font:700 25px 'Space Grotesk';margin:0 0 6px}.auth-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:20px 0 16px;padding:5px;border:1px solid #ffffff14;border-radius:13px;background:#080f1d}
+.auth-tabs button{border-color:transparent;background:transparent;box-shadow:none;color:#93a2ba;padding:11px}.auth-tabs button.primary{background:linear-gradient(110deg,#937dff,#587bdc)!important;color:white}
+#authform form{display:grid;gap:4px}#authform label{display:grid;gap:7px;margin:9px 0;color:#cbd5e1;font-size:12px;font-weight:700}
+#authform input{width:100%;margin:0;min-height:46px;padding:12px 14px;border:1px solid rgba(150,170,208,.2);border-radius:12px;background:#080f1d;color:#eff4ff}
+#authform input:focus{outline:none;border-color:#a99aff;box-shadow:0 0 0 3px rgba(155,140,255,.15)}
+.auth-submit{margin-top:13px;min-height:48px;font-size:13px}.auth-submit:disabled{opacity:.7;cursor:wait;transform:none}
+.auth-message{min-height:0;color:#ff9eaa;font-size:12px;line-height:1.5}.auth-message:not(:empty){padding:10px 12px;border:1px solid rgba(255,111,131,.23);border-radius:10px;background:rgba(255,111,131,.07)}
+.auth-hint{margin:10px 0 0}.auth-foot{margin-top:18px;padding-top:15px;border-top:1px solid #ffffff12;color:#8b9bb4;font-size:10px;line-height:1.6}
+@media(max-width:760px){.auth-layout{grid-template-columns:1fr;width:min(520px,94vw);gap:12px;margin:20px auto}.auth-pitch{padding:22px}.auth-pitch h1{font-size:39px;margin:12px 0}.auth-pitch p:not(.muted){display:none}.auth-box{padding:21px}}
 </style></head><body><main><header class="top hidden"><div class="brand"><span class="logo">G</span>GASMP <span class="muted">ARENA</span></div><nav class="nav"><button data-p="home" class="active">Home</button><button data-p="ranks">Rankings</button><button data-p="players">Players</button><button data-p="matches">Matches</button><button data-p="tools">LFG & clans</button><button data-p="meta">Meta & news</button><button data-p="store">Rank store</button><button data-p="feed">Community</button><button data-p="friends">Friends</button><button data-p="shop">Points shop</button><button data-p="profile">Profile</button><button data-p="settings">Settings</button><button data-p="staff" id="staffnav" class="hidden">Staff</button></nav><div id="account"></div></header><div id="app"><div class="auth-layout"><section class="auth-pitch"><span class="pill">GASMP COMPETITIVE ARENA</span><h1>Earn your place.<br><span style="color:#c6aaff">Own the arena.</span></h1><p class="muted">Build your player identity, challenge rivals and climb the competitive ladder.</p><div class="steps"><div class="step"><b>1</b><div><strong>Build your player identity</strong><p class="muted small">Set your Minecraft IGN and player details.</p></div></div><div class="step"><b>2</b><div><strong>Challenge another player</strong><p class="muted small">Create a PvP room and compete.</p></div></div><div class="step"><b>3</b><div><strong>Earn verified rewards</strong><p class="muted small">Staff reviews results before rank progress is awarded.</p></div></div></div></section><section class="auth-box"><h2>Welcome to GASMP</h2><p class="muted">Sign in or create your player account.</p><div class="auth-tabs"><button id="tabLogin" class="primary" type="button">Sign in</button><button id="tabRegister" type="button">Create account</button></div><div id="authform"></div></section></div></div><p class="muted small" style="text-align:center;padding:22px">GASMP Competitive Arena · Play fair. Respect everyone.</p><template id="auth-template"><div class="auth-layout"><section class="auth-pitch"><span class="pill">GASMP COMPETITIVE ARENA</span><h1>Earn your place.<br><span style="color:#c6aaff">Own the arena.</span></h1><p class="muted">Your next match starts here. Build your player identity, challenge rivals and climb the competitive ladder.</p><p>① Build your player identity</p><p>② Challenge another player</p><p>③ Earn verified rewards</p></section><section class="auth-box"><h2>Welcome to GASMP</h2><p class="muted">Sign in or create your player account.</p><div class="auth-tabs"><button id="tabLogin" class="primary" type="button">Sign in</button><button id="tabRegister" type="button">Create account</button></div><div id="authform"></div><p class="auth-foot">Age range and gender are private profile details. Keep your password private.</p></section></div></template></main><div id="toast" class="toast hidden"></div><script>
 const missingNode=new Proxy({
  value:"",innerHTML:"",textContent:"",dataset:{},files:[],checked:false,disabled:false,style:{},options:[],
@@ -587,7 +621,42 @@ const missingNode=new Proxy({
  closest(){return null},querySelector(){return null},querySelectorAll(){return []},getContext(){return null}
 },{get(target,key){if(key in target)return target[key];if(["addEventListener","scrollIntoView","focus","click","remove","append","setAttribute","removeAttribute"].includes(key))return ()=>{};return undefined;},set(){return true;}});
 const $=s=>document.querySelector(s)||missingNode;
-const has=s=>!!document.querySelector(s);const requestedPage=new URLSearchParams(location.search).get("page");let me=null,rank=null,tiers=[],pg="home";async function req(p,m="GET",d){let r=await fetch("/api"+p,{method:m,credentials:"same-origin",headers:{"content-type":"application/json"},body:d?JSON.stringify(d):undefined}),j=await r.json();if(!r.ok)throw Error((j.error||"Request failed")+(j.code?" ["+j.code+"]":""));return j}function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}function say(t){$("#toast").textContent=t;$("#toast").classList.remove("hidden");setTimeout(()=>$("#toast").classList.add("hidden"),2400)}function nav(p){pg=p;document.querySelectorAll("[data-p]").forEach(x=>x.classList.toggle("active",x.dataset.p===p));render()}document.querySelectorAll("[data-p]").forEach(x=>x.onclick=()=>nav(x.dataset.p));async function init(){try{let x=await req("/me");me=x.user;rank=x.rank;tiers=(await req("/ranks")).ranks||[];account();if(!me)auth();else if(!me.onboarding_complete)setupScreen();else{try{let st=await req("/settings");applySettings(st.settings)}catch{}if(requestedPage==="matches")nav("matches");else render()}}catch(e){say("Could not connect to GASMP Arena. Refresh to retry.");auth()}}function account(){$("#account").innerHTML=me?"<span class='avatar'>"+(me.avatar_url?"<img src='"+esc(me.avatar_url)+"' alt='Profile picture'>":esc((me.display_name||me.username||"?").slice(0,1).toUpperCase()))+"</span> @"+esc(me.username)+" <button onclick='logout()'>Sign out</button>":"";document.querySelector(".top").classList.toggle("hidden",!me||!me.onboarding_complete);$("#staffnav").classList.toggle("hidden",!["helper","moderator","admin","owner","developer"].includes(me?.role))}function hero(t,s){return "<section class='hero'><span class='pill'>GASMP COMPETITIVE ARENA</span><h1>"+t+"</h1><p class='muted'>"+s+"</p></section>"}function render(){if(!me){auth();return}if(pg==="home")home();if(pg==="ranks")board();if(pg==="players")playersPage();if(pg==="matches")matches();if(pg==="tools")toolsPage();if(pg==="meta")metaPage();if(pg==="store")storePage();if(pg==="feed")feed();if(pg==="friends")friends();if(pg==="shop")shop();if(pg==="settings")settingsPage();if(pg==="profile")profile();if(pg==="staff")staff()}function home(){
+const has=s=>!!document.querySelector(s);const requestedPage=new URLSearchParams(location.search).get("page");let me=null,rank=null,tiers=[],pg="home";async function req(path,method="GET",data){
+ let response;
+ try{
+  const headers={accept:"application/json"};
+  const init={method,credentials:"same-origin",cache:"no-store",redirect:"error",headers};
+  if(data!==undefined){headers["content-type"]="application/json";init.body=JSON.stringify(data);}
+  response=await fetch("/api"+path,init);
+ }catch(error){
+  if(error?.name==="TypeError")throw new Error("Could not reach GASMP Arena. Check your connection and reload.");
+  throw error;
+ }
+ const raw=await response.text();let payload;
+ try{payload=raw?JSON.parse(raw):{};}
+ catch{throw new Error("The server returned an invalid response"+(response.status?" (HTTP "+response.status+")":"")+". Try reloading the Arena.");}
+ if(!response.ok)throw new Error((payload.error||"Request failed")+(payload.code?" ["+payload.code+"]":"")+" (HTTP "+response.status+")");
+ return payload;
+}function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}function say(t){$("#toast").textContent=t;$("#toast").classList.remove("hidden");setTimeout(()=>$("#toast").classList.add("hidden"),2400)}function nav(p){pg=p;document.querySelectorAll("[data-p]").forEach(x=>x.classList.toggle("active",x.dataset.p===p));render()}document.querySelectorAll("[data-p]").forEach(x=>x.onclick=()=>nav(x.dataset.p));async function init(options={}){
+ const strict=options.strict===true;
+ try{
+  const session=await req("/me");
+  me=session.user||null;rank=session.rank||null;
+  if(!me){tiers=[];account();auth();return null;}
+  try{tiers=(await req("/ranks")).ranks||[];}catch(error){tiers=[];console.warn("Rank list unavailable during sign-in",error);}
+  account();
+  if(!me.onboarding_complete){setupScreen();return me;}
+  try{const settings=await req("/settings");applySettings(settings.settings);}catch(error){console.warn("Settings were not loaded",error);}
+  if(requestedPage==="matches")nav("matches");else render();
+  return me;
+ }catch(error){
+  if(strict)throw error;
+  console.error("GASMP session initialization failed",error);
+  if(!me){account();auth();}
+  say(error.message||"Could not connect to GASMP Arena. Reload to retry.");
+  return null;
+ }
+}function account(){$("#account").innerHTML=me?"<span class='avatar'>"+(me.avatar_url?"<img src='"+esc(me.avatar_url)+"' alt='Profile picture'>":esc((me.display_name||me.username||"?").slice(0,1).toUpperCase()))+"</span> @"+esc(me.username)+" <button onclick='logout()'>Sign out</button>":"";document.querySelector(".top").classList.toggle("hidden",!me||!me.onboarding_complete);$("#staffnav").classList.toggle("hidden",!["helper","moderator","admin","owner","developer"].includes(me?.role))}function hero(t,s){return "<section class='hero'><span class='pill'>GASMP COMPETITIVE ARENA</span><h1>"+t+"</h1><p class='muted'>"+s+"</p></section>"}function render(){if(!me){auth();return}if(pg==="home")home();if(pg==="ranks")board();if(pg==="players")playersPage();if(pg==="matches")matches();if(pg==="tools")toolsPage();if(pg==="meta")metaPage();if(pg==="store")storePage();if(pg==="feed")feed();if(pg==="friends")friends();if(pg==="shop")shop();if(pg==="settings")settingsPage();if(pg==="profile")profile();if(pg==="staff")staff()}function home(){
  const wins=Number(me.wins)||0,losses=Number(me.losses)||0,total=wins+losses,wr=total?Math.round(wins*1000/total)/10:0;
  const current=rank?.label||"UNRANKED",stars=Number(rank?.stars)||0,required=Number(rank?.stars_required)||10,progress=Math.min(100,Math.round(stars/Math.max(1,required)*100));
  $("#app").innerHTML=hero("The arena is yours to climb.","Compete, build your legacy, and prove your place in GASMP.")+
@@ -881,12 +950,59 @@ try{let x=await req("/settings");savedSettings=x.settings;$("#themeMode").value=
 }
 async function saveSettings(){try{let x=await req("/settings","PATCH",{theme_mode:$("#themeMode").value,accent:$("#accentMode").value,contrast_mode:$("#contrastMode").value,sound_enabled:$("#soundEnabled").checked});applySettings(x.settings);say("Settings saved.")}catch(e){say(e.message)}}
 let authTab="login";
-function auth(){pg="auth";document.querySelector(".top").classList.add("hidden");$("#app").innerHTML=$("#auth-template").innerHTML;$("#tabLogin").addEventListener("click",()=>authMode("login"));$("#tabRegister").addEventListener("click",()=>authMode("register"));authMode(authTab)}
-function authMode(mode){authTab=mode;$("#tabLogin").classList.toggle("primary",mode==="login");$("#tabRegister").classList.toggle("primary",mode==="register");$("#authform").innerHTML=mode==="login"?"<form id='authForm'><label>Email or username<input name='login' autocomplete='username' required maxlength='160'></label><label>Password<input name='password' type='password' autocomplete='current-password' required></label><button class='primary' style='width:100%' type='submit'>Sign in to Arena</button></form>":"<form id='authForm'><label>Username<input name='username' autocomplete='username' required minlength='3' maxlength='24' pattern='[A-Za-z0-9_]+'></label><label>Email<input name='email' type='email' autocomplete='email' required maxlength='160'></label><label>Password<input name='password' type='password' autocomplete='new-password' required minlength='10'></label><button class='primary' style='width:100%' type='submit'>Create my account</button><p class='muted small'>Use at least 10 characters. You will set up your player profile next.</p></form>";$("#authForm").addEventListener("submit",authSubmit)}
-async function authSubmit(ev){ev.preventDefault();let form=new FormData(ev.currentTarget),mode=authTab,payload=mode==="login"?{login:form.get("login"),password:form.get("password")}:{username:form.get("username"),email:form.get("email"),password:form.get("password")};let btn=ev.currentTarget.querySelector("button[type=submit]");btn.disabled=true;btn.textContent=mode==="login"?"Signing in…":"Creating account…";try{await req("/"+mode,"POST",payload);await init();if(me&&!me.onboarding_complete)setupScreen();else nav(requestedPage==="matches"?"matches":"home");say(mode==="login"?"Welcome back.":"Account created. Complete your player setup.")}catch(e){say(e.message);btn.disabled=false;btn.textContent=mode==="login"?"Sign in to Arena":"Create my account"}}
-function setupScreen(){pg="setup";document.querySelector(".top").classList.add("hidden");$("#app").innerHTML="<div class='setup-wrap'><section class='auth-box'><span class='pill'>PLAYER SETUP · 1 OF 1</span><h1 style='font:700 38px Space Grotesk;margin:18px 0 8px'>Make it yours.</h1><p class='muted'>Set up your player identity before entering the Arena.</p><form id='setupForm'><label>Minecraft username / IGN<input name='ign' required maxlength='32' pattern='[A-Za-z0-9_]+' placeholder='YourInGameName' value='"+esc(me?.minecraft_name||"")+"'></label><div class='grid'><div style='grid-column:span 6'><label>Age range<select name='age_range' required><option value=''>Choose age range</option><option value='13-15'>13–15</option><option value='16-17'>16–17</option><option value='18+'>18+</option><option value='PREFER_NOT'>Prefer not to say</option></select></label></div><div style='grid-column:span 6'><label>Gender <span class='muted'>(optional)</span><select name='gender'><option value=''>Prefer not to say</option><option>Woman</option><option>Man</option><option>Non-binary</option><option>Self-describe</option><option value='PREFER_NOT'>Prefer not to say</option></select></label></div></div><label>Discord username<input name='discord_tag' maxlength='80' placeholder='yourname'></label><p class='muted small'>Age range and gender are private and are not shown on your public profile or leaderboard.</p><button class='primary' style='width:100%' type='submit'>Save profile & enter Arena →</button></form></section></div>";$("#setupForm").addEventListener("submit",saveSetup)}
-async function saveSetup(ev){ev.preventDefault();let data=Object.fromEntries(new FormData(ev.currentTarget).entries()),btn=ev.currentTarget.querySelector("button");btn.disabled=true;btn.textContent="Saving profile…";try{await req("/setup","POST",data);await init();nav(requestedPage==="matches"?"matches":"home");say("Player profile saved.")}catch(e){say(e.message);btn.disabled=false;btn.textContent="Save profile & enter Arena →"}}
-async function logout(){await req("/logout","POST",{});me=null;rank=null;account();auth()}$("#tabLogin")?.addEventListener("click",()=>authMode("login"));$("#tabRegister")?.addEventListener("click",()=>authMode("register"));authMode("login");init();
+function auth(){
+ pg="auth";document.querySelector(".top")?.classList.add("hidden");
+ $("#app").innerHTML=$("#auth-template").innerHTML;
+ $("#tabLogin").onclick=()=>authMode("login");$("#tabRegister").onclick=()=>authMode("register");
+ authMode(authTab);
+}
+function authMode(mode){
+ authTab=mode==="register"?"register":"login";
+ $("#tabLogin").classList.toggle("primary",authTab==="login");$("#tabRegister").classList.toggle("primary",authTab==="register");
+ $("#authform").innerHTML=authTab==="login"
+ ?"<form id='authForm' novalidate><label>Email or username<input name='login' type='text' autocomplete='username' autocapitalize='none' spellcheck='false' required maxlength='160' placeholder='Enter your username or email'></label><label>Password<input name='password' type='password' autocomplete='current-password' required maxlength='256' placeholder='Your password'></label><div id='authMessage' class='auth-message' role='alert' aria-live='polite'></div><button class='primary auth-submit' style='width:100%' type='submit'>Sign in to Arena</button><p class='muted small auth-hint'>Use the username or email linked to your GASMP account.</p></form>"
+ :"<form id='authForm' novalidate><label>Username<input name='username' type='text' autocomplete='username' autocapitalize='none' spellcheck='false' required minlength='3' maxlength='24' pattern='[A-Za-z0-9_]+' placeholder='Choose a username'></label><label>Email<input name='email' type='email' autocomplete='email' required maxlength='160' placeholder='you@example.com'></label><label>Password<input name='password' type='password' autocomplete='new-password' required minlength='10' maxlength='256' placeholder='At least 10 characters'></label><label>Confirm password<input name='confirm_password' type='password' autocomplete='new-password' required minlength='10' maxlength='256' placeholder='Enter your password again'></label><div id='authMessage' class='auth-message' role='alert' aria-live='polite'></div><button class='primary auth-submit' style='width:100%' type='submit'>Create my account</button><p class='muted small auth-hint'>Your login and player profile are created together.</p></form>";
+ $("#authForm").addEventListener("submit",authSubmit);
+}
+async function authSubmit(event){
+ event.preventDefault();
+ const form=event.currentTarget,formData=new FormData(form),mode=authTab,message=form.querySelector("#authMessage"),button=form.querySelector("button[type=submit]");
+ const setError=value=>{if(message)message.textContent=value;say(value);};
+ const payload=mode==="login"?{login:String(formData.get("login")||"").trim(),password:String(formData.get("password")||"")}:{username:String(formData.get("username")||"").trim(),email:String(formData.get("email")||"").trim(),password:String(formData.get("password")||"")};
+ if(mode==="login"&&(!payload.login||!payload.password)){setError("Enter your email or username and password.");return;}
+ if(mode==="register"){
+  if(!/^[A-Za-z0-9_]{3,24}$/.test(payload.username)){setError("Username must be 3–24 letters, numbers or underscores.");return;}
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.email)){setError("Enter a valid email address.");return;}
+  if(payload.password.length<10||payload.password.length>256){setError("Password must be between 10 and 256 characters.");return;}
+  if(payload.password!==String(formData.get("confirm_password")||"")){setError("The passwords do not match.");return;}
+ }
+ button.disabled=true;button.dataset.original=button.textContent;button.textContent=mode==="login"?"Signing in…":"Creating account…";
+ if(message)message.textContent="";
+ try{
+  const result=await req("/"+mode,"POST",payload);
+  if(!result.ok)throw new Error("The server did not confirm the sign-in request.");
+  const signedIn=await init({strict:true});
+  if(!signedIn)throw new Error("Your credentials were accepted, but the browser did not receive a valid session. Enable cookies for this site and try again.");
+  say(mode==="login"?"Welcome back, @"+signedIn.username+".":"Account created. Complete your player setup.");
+ }catch(error){
+  setError(error.message||"Sign-in failed. Please try again.");
+  button.disabled=false;button.textContent=button.dataset.original||(mode==="login"?"Sign in to Arena":"Create my account");
+ }
+}function setupScreen(){pg="setup";document.querySelector(".top").classList.add("hidden");$("#app").innerHTML="<div class='setup-wrap'><section class='auth-box'><span class='pill'>PLAYER SETUP · 1 OF 1</span><h1 style='font:700 38px Space Grotesk;margin:18px 0 8px'>Make it yours.</h1><p class='muted'>Set up your player identity before entering the Arena.</p><form id='setupForm'><label>Minecraft username / IGN<input name='ign' required maxlength='32' pattern='[A-Za-z0-9_]+' placeholder='YourInGameName' value='"+esc(me?.minecraft_name||"")+"'></label><div class='grid'><div style='grid-column:span 6'><label>Age range<select name='age_range' required><option value=''>Choose age range</option><option value='13-15'>13–15</option><option value='16-17'>16–17</option><option value='18+'>18+</option><option value='PREFER_NOT'>Prefer not to say</option></select></label></div><div style='grid-column:span 6'><label>Gender <span class='muted'>(optional)</span><select name='gender'><option value=''>Prefer not to say</option><option>Woman</option><option>Man</option><option>Non-binary</option><option>Self-describe</option><option value='PREFER_NOT'>Prefer not to say</option></select></label></div></div><label>Discord username<input name='discord_tag' maxlength='80' placeholder='yourname'></label><p class='muted small'>Age range and gender are private and are not shown on your public profile or leaderboard.</p><button class='primary' style='width:100%' type='submit'>Save profile & enter Arena →</button></form></section></div>";$("#setupForm").addEventListener("submit",saveSetup)}
+async function saveSetup(event){
+ event.preventDefault();
+ const form=event.currentTarget,data=Object.fromEntries(new FormData(form).entries()),button=form.querySelector("button[type=submit]");
+ button.disabled=true;button.textContent="Saving profile…";
+ try{await req("/setup","POST",data);const user=await init({strict:true});if(!user)throw new Error("Your profile was saved, but your session could not be restored. Please sign in again.");say("Player profile saved.");}
+ catch(error){say(error.message||"Could not save your player profile.");button.disabled=false;button.textContent="Save profile & enter Arena →";}
+}
+async function logout(){
+ try{await req("/logout","POST",{});}catch(error){say(error.message||"Could not sign out.");return;}
+ me=null;rank=null;tiers=[];auth();say("You have signed out.");
+}
+$("#tabLogin")?.addEventListener("click",()=>authMode("login"));
+$("#tabRegister")?.addEventListener("click",()=>authMode("register"));
+authMode("login");init();
 </script></body></html>`;
 export default {async fetch(request,env){try{let u=new URL(request.url);let ov=u.pathname.match(/^\/overlay\/([A-Za-z0-9_-]{20,100})$/);if(ov&&request.method==="GET"){let token=ov[1],page="<!doctype html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><style>body{margin:0;background:transparent;color:#fff;font:700 22px Arial}.wrap{display:inline-flex;align-items:center;gap:18px;padding:18px 24px;border:1px solid #a78bfa88;border-radius:18px;background:linear-gradient(120deg,#15102ff0,#092d3df0);box-shadow:0 12px 38px #0008}.rank{color:#c6aaff;font-size:28px}.muted{color:#b4bfd7;font-size:14px;margin-top:5px}</style></head><body><div class='wrap'><div><div id='name'>GASMP ARENA</div><div class='muted' id='stats'>Loading live rank…</div></div><div class='rank' id='rank'>—</div></div><script>async function refresh(){try{let r=await fetch('/api/overlay/"+token+"'),j=await r.json();if(!r.ok)throw 0;document.getElementById('name').textContent='@'+j.player.username;document.getElementById('rank').textContent=j.player.rank||'UNRANKED';document.getElementById('stats').textContent=(j.player.stars||0)+'/'+(j.player.stars_required||5)+' ★  ·  '+j.player.mmr+' MMR  ·  '+j.player.wins+'W / '+j.player.losses+'L  ·  '+j.player.points+' pts'}catch{document.getElementById('stats').textContent='Overlay unavailable'}}refresh();setInterval(refresh,30000)</script></body></html>";return new Response(page,{headers:{"content-type":"text/html; charset=utf-8","cache-control":"no-store","x-content-type-options":"nosniff","content-security-policy":"default-src 'none'; script-src 'unsafe-inline'; connect-src 'self'; style-src 'unsafe-inline'; frame-ancestors *"}});}if(u.pathname.startsWith("/api/")){
 const publicCorsPaths=["/api/public/player","/api/public/leaderboard"];
