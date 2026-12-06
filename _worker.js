@@ -605,7 +605,7 @@ async function loadHomeSpotlight(){
   host.innerHTML=(x.players||[]).slice(0,5).map((p,i)=>"<div class='spotlight-row'><span class='spotlight-place'>"+(i+1).toString().padStart(2,"0")+"</span><span class='mini-avatar'>"+(p.avatar_url?"<img src='"+esc(p.avatar_url)+"' alt=''>":esc((p.display_name||p.username||"?").slice(0,1).toUpperCase()))+"</span><span class='spotlight-name'><b>"+esc(p.display_name||p.username)+"</b><small>@"+esc(p.username)+"</small></span><span class='spotlight-rank'>"+esc(p.rank||"UNRANKED")+"</span><b class='spotlight-mmr'>"+Number(p.mmr||0).toLocaleString()+"</b></div>").join("")||"<div class='lb-empty'>The leaderboard is waiting for its first competitors.</div>";
  }catch(e){const host=document.querySelector("#homeSpotlight");if(host)host.textContent="Leaderboard is temporarily unavailable.";}
 }
-let communityLobbyTicker=null;let communityLobbyTicker=null;
+let communityLobbyTicker=null;
 async function matches(){
  if(communityLobbyTicker){clearInterval(communityLobbyTicker);communityLobbyTicker=null;}
  $("#app").innerHTML=hero("Find your people. Start the lobby.","Create public squads or invite-only rooms, set your player cap, and roll a random GASMP points bounty. Lobbies stay separate from ranked matches until a result is submitted and staff verifies it.")+
